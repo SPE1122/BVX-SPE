@@ -97,6 +97,46 @@ def flaechenverteilung_kennzahl(placements: pd.DataFrame, platform: pd.Series) -
     return sum(abs(value / total - 0.25) for row in occupation for value in row) * 1000.0
 
 
+
+def laengspaare_je_seite(placements: pd.DataFrame, platform: pd.Series) -> int:
+    """Zählt Seiten mit mindestens zwei längs getrennten kurzen Elementen.
+
+    Ein seitlicher Turm mit identischer X-Position zählt nicht als
+    Vorne/Hinten-Verladung. Durchgehende lange Elemente werden ignoriert.
+    Ergebnis 0 bis 2, ausschliesslich zur Variantenbewertung.
+    """
+    if placements is None or placements.empty or 'Typ' not in placements.columns:
+        return 0
+    deck_length = float(platform.get('Länge_mm', 0.0))
+    deck_width = float(platform.get('Breite_mm', 0.0))
+    if deck_length <= 0 or deck_width <= 0:
+        return 0
+    half = deck_width / 2.0
+    ignored = {'Unterbau', 'Kantholz', 'Bundeinlage', 'Einlage', 'Lagenholz'}
+    intervals = ([], [])
+    for _, part in placements.iterrows():
+        if str(part.get('Typ', '')).strip() in ignored:
+            continue
+        if str(part.get('Pritsche', '')) != str(platform.get('Pritsche', '')):
+            continue
+        x = float(part.get('X_mm', 0.0))
+        y = float(part.get('Y_mm', 0.0))
+        length = float(part.get('Länge_mm', 0.0))
+        width = float(part.get('Breite_mm', 0.0))
+        # Lange Brückenlagen dürfen nicht zwei echte Längsstellplätze vortäuschen.
+        if length <= 0 or length > deck_length * 0.75 or width <= 0:
+            continue
+        if y + width <= half + 0.1:
+            intervals[0].append((x, x + length))
+        elif y >= half - 0.1:
+            intervals[1].append((x, x + length))
+    return sum(
+        any(a[1] <= b[0] + 0.1 or b[1] <= a[0] + 0.1
+            for i, a in enumerate(side) for b in side[i+1:])
+        for side in intervals
+    )
+
+
 def _width_profiles(records: List[pd.Series], deck_width: float,
                     two_lane: bool, flexible_width: bool,
                     prefer_side_balance: bool = False) -> List[Tuple[float, ...]]:
@@ -420,6 +460,19 @@ def calculate_flexible_loading(
     best_score: Optional[float] = None
     diagnostics = Counter()
 
+    def _candidate_score(candidate: pd.DataFrame) -> float:
+        quality = load_quality(candidate, platform_row)
+        score = float(quality['score'])
+        if prefer_side_balance:
+            score += seitenbalance_kennzahl(candidate, platform_row) * 6.0
+            score += flaechenverteilung_kennzahl(candidate, platform_row) * 2.0
+        if two_lane:
+            # Vorne und hinten sind reale, X-maessig getrennte Stellplätze.
+            # Auch bei gleicher Pritschenzahl einer mittigen Turm-Verladung
+            # eine Chance geben. Endgueltige SP-/Auflagepruefung bleibt im Aufrufer.
+            score -= 1200.0 * laengspaare_je_seite(candidate, platform_row)
+        return score
+
     for profile in profiles:
         strategies = ('hoehe', 'breite', 'folge', 'seitenbalance') if prefer_side_balance else ('hoehe', 'breite', 'folge')
         for strategy in strategies:
@@ -576,15 +629,81 @@ def calculate_flexible_loading(
                 if real_ids != wanted_ids:
                     diagnostics['Unvollständige Verladung'] += 1
                     continue
-                quality = load_quality(candidate, platform_row)
-                score = float(quality['score'])
-                if prefer_side_balance:
-                    score += seitenbalance_kennzahl(candidate, platform_row) * 6.0
-                    score += flaechenverteilung_kennzahl(candidate, platform_row) * 2.0
+                score = _candidate_score(candidate)
                 if best_score is None or score < best_score:
                     best_score = score
                     best_df = candidate
                     best_summary = recompute_summary(candidate, platform_df)
+
+    # Zusaetzlicher zweispuriger 2x2-Suchweg: freie Stellflaechen auch
+    # vorne/hinten pruefen. Die alten festen Stapel bleiben unveraendert.
+    # Die physische Reihenfolge bleibt beim Flächensucher unten -> oben.
+    if two_lane and allow_stack and len(records) >= 4 and all(
+        float(r['Breite_mm']) <= deck_width / 2.0 + 0.01 for r in records
+    ):
+        from loading_area_search import pack_area_units
+
+        def four_zone_state():
+            state = init_platform_state(
+                platform_row, base_default, layer_default, gap_default
+            )
+            state.update({
+                'area_allow_stack': bool(allow_stack),
+                'prevent_wide_on_narrow': bool(prevent_wide_on_narrow),
+                'min_support_width_ratio': float(min_support_ratio),
+                'max_unsupported_length_mm': float(max_unsupported_length_mm),
+                'max_unsupported_side_mm': float(max_unsupported_side_mm),
+                'max_unsupported_length_percent': float(max_unsupported_length_percent),
+                'max_unsupported_side_percent': float(max_unsupported_side_percent),
+                'prefer_support_quality': bool(prefer_support_quality),
+            })
+            return state
+
+        def four_zone_can_place(state, unit, x, y, z, length, width, height, mass):
+            half = deck_width / 2.0
+            # Keine mittigen Tuerme: jede Einheit bleibt ganz links oder rechts.
+            if not (y + width <= half + 0.1 or y >= half - 0.1):
+                return False
+            return can_place_stable(
+                state, unit, x, y, z, length, width, height, mass
+            )
+
+        def four_zone_valid(candidate):
+            ignored = {'Unterbau', 'Kantholz', 'Bundeinlage', 'Einlage', 'Lagenholz'}
+            real = candidate[~candidate.Typ.isin(ignored)]
+            if sorted(real.Einheit_ID.astype(str)) != sorted(
+                str(r['Einheit_ID']) for r in records
+            ):
+                return False
+            if any(
+                not (float(r.Y_mm + r.Breite_mm) <= deck_width / 2.0 + 0.1
+                     or float(r.Y_mm) >= deck_width / 2.0 - 0.1)
+                for _, r in real.iterrows()
+            ):
+                return False
+            return (
+                find_geometry_conflicts(candidate, platform_df).empty
+                and support_chain_issues(candidate, platform_df).empty
+                and physical_conflicts(candidate).empty
+            )
+
+        four_zone = pack_area_units(
+            physical_units, platform_row,
+            make_state=four_zone_state, can_place=four_zone_can_place,
+            commit=commit_place, validate=four_zone_valid, seconds=4.0,
+        )
+        if not four_zone.empty and four_zone_valid(four_zone):
+            score = _candidate_score(four_zone)
+            count = laengspaare_je_seite(four_zone, platform_row)
+            trace_event('Vier_Bereiche_geprueft', Pritsche=str(platform_row.get('Pritsche', '')),
+                        Laengspaare=count, Bewertung=score)
+            if count and (best_score is None or score < best_score):
+                best_df = four_zone
+                best_score = score
+                best_summary = recompute_summary(four_zone, platform_df)
+        else:
+            trace_event('Vier_Bereiche_abgelehnt', Pritsche=str(platform_row.get('Pritsche', '')),
+                        Grund='Keine gueltige zweispurige Flächenanordnung')
 
     # Zweiter, unabhaengiger Suchweg: dynamische freie Stellflaechen.
     # Er ersetzt die vorhandenen Bahnen nicht und uebernimmt nur Kandidaten,
@@ -619,10 +738,7 @@ def calculate_flexible_loading(
                 continue
             if not physical_conflicts(candidate).empty:
                 continue
-            quality = load_quality(candidate, platform_row)
-            score = (float(quality['score'])
-                     + seitenbalance_kennzahl(candidate, platform_row)*6.0
-                     + flaechenverteilung_kennzahl(candidate, platform_row)*2.0)
+            score = _candidate_score(candidate)
             if best_score is None or score < best_score:
                 best_score = score
                 best_df = candidate
@@ -666,11 +782,7 @@ def calculate_flexible_loading(
         if shelf_candidate is not best_df:
             best_df = shelf_candidate
             best_summary = recompute_summary(best_df, platform_df)
-            best_score = (
-                float(load_quality(best_df, platform_row)['score'])
-                + seitenbalance_kennzahl(best_df, platform_row) * 6.
-                + flaechenverteilung_kennzahl(best_df, platform_row) * 2.
-            )
+            best_score = _candidate_score(best_df)
     trace_event('Flexible_Suche_Ergebnis', Gründe=dict(diagnostics), Bewertung=best_score,
                 Pritsche=str(platform_row.get('Pritsche', '')))
     return best_df, best_summary, 'Gültige flexible Anordnung'
