@@ -1,0 +1,65 @@
+name: Verladeplanung – Regression und Sicherheit
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  regression:
+    name: Altstand gegen Aenderung pruefen
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Entwicklungsstand auschecken
+        uses: actions/checkout@v4
+        with:
+          path: candidate
+      - name: Produktiven Stand auschecken
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: baseline
+      - name: Python vorbereiten
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Testabhaengigkeiten installieren
+        run: python -m pip install -r candidate/requirements.txt
+      - name: Testwerkzeug ohne Algorithmusaenderung in den Altstand kopieren
+        run: |
+          cp candidate/tests/loading_regression.py baseline/tests/loading_regression.py
+          mkdir -p baseline/tests/fixtures
+          cp candidate/tests/fixtures/loading_regression_cases.json baseline/tests/fixtures/loading_regression_cases.json
+      - name: Python-Dateien kompilieren
+        run: |
+          python -m py_compile candidate/bvx_auswertung_streamlit.py candidate/verlade_varianten_flex.py candidate/tests/loading_regression.py
+          python -m py_compile baseline/bvx_auswertung_streamlit.py baseline/verlade_varianten_flex.py baseline/tests/loading_regression.py
+      - name: Regressionstest-Einheitstests
+        working-directory: candidate
+        run: python -m unittest discover -s tests -p 'test_loading_regression_guard.py' -v
+      - name: Bereits vorhandene Verladetests
+        working-directory: candidate
+        run: |
+          python -m unittest discover -s tests -p 'test_flexible_loading.py' -v
+          python -m unittest discover -s tests -p 'test_flexible_loading_integration.py' -v
+          python -m unittest discover -s tests -p 'test_loading_four_zones.py' -v
+          python -m unittest discover -s tests -p 'test_loading_longitudinal_pairs.py' -v
+      - name: Referenzauftraege mit bisherigem main berechnen
+        working-directory: baseline
+        run: python tests/loading_regression.py --output ../baseline-report.json
+      - name: Referenzauftraege mit neuem Stand berechnen
+        working-directory: candidate
+        run: python tests/loading_regression.py --output ../candidate-report.json
+      - name: Keine Verschlechterung oder ungepruefte Sicherheitsfehler zulassen
+        working-directory: candidate
+        run: python tests/loading_regression.py --compare ../baseline-report.json ../candidate-report.json
+      - name: Testberichte hochladen
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verlade-regression
+          path: |
+            baseline-report.json
+            candidate-report.json
+          if-no-files-found: ignore
