@@ -7935,8 +7935,21 @@ def create_variant_a_loading_plan(
                         and flex_q['overhang_mm'] <= base_q['overhang_mm'] + 1.0
                         and flex_q['height_mm'] <= base_q['height_mm'] + 1.0
                     )
+                    # Mehr echte Stellplätze vorne/hinten auf BEIDEN Seiten
+                    # dürfen auch bei nahezu gleicher SP-Lage gewinnen.
+                    base_pairs = flex_module.laengspaare_je_seite(loaded, platform_row)
+                    flex_pairs = flex_module.laengspaare_je_seite(flex_rows, platform_row)
+                    better_four_zone = (
+                        bool(flexible_lane_compare)
+                        and flex_pairs == 2
+                        and flex_pairs > base_pairs
+                        and flex_q['sp_mm'] <= base_q['sp_mm'] + 50.0
+                        and flex_q['overhang_mm'] <= base_q['overhang_mm'] + 1.0
+                        and flex_q['height_mm'] <= base_q['height_mm'] + 1.0
+                    )
                     if sorted(_loaded_block_unit_ids(loaded)) != sorted(wanted_ids) or (
-                        no_regression and (flex_q['score'] < base_q['score'] - 1.0 or better_side_balance)
+                        (no_regression and (flex_q['score'] < base_q['score'] - 1.0 or better_side_balance))
+                        or better_four_zone
                     ):
                         loaded = flex_rows
                         loaded_ids = _loaded_block_unit_ids(loaded)
@@ -15911,6 +15924,34 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
                         alt_has_paired_base
                         and _max_load_height(alt_placements) <= _max_load_height(placements_df) - 50.0
                     )
+                    four_zone_gain = False
+                    if bool(flexible_lane_compare) and alt_has_ordered_stacks:
+                        try:
+                            flex_eval = _load_optional_flexible_variants()
+                            standard_pairs = sum(
+                                flex_eval.laengspaare_je_seite(placements_df, deck)
+                                for _, deck in platforms_used_df.iterrows()
+                            )
+                            alternative_pairs = sum(
+                                flex_eval.laengspaare_je_seite(alt_placements, deck)
+                                for _, deck in alt_platforms.iterrows()
+                            )
+                            standard_overhang = sum(
+                                _loading_layout_quality(placements_df, deck)['overhang_mm']
+                                for _, deck in platforms_used_df.iterrows()
+                            )
+                            alternative_overhang = sum(
+                                _loading_layout_quality(alt_placements, deck)['overhang_mm']
+                                for _, deck in alt_platforms.iterrows()
+                            )
+                            four_zone_gain = (
+                                alternative_pairs > standard_pairs
+                                and alternative_pairs >= 2
+                                and _max_load_height(alt_placements) <= _max_load_height(placements_df) + 1.0
+                                and alternative_overhang <= standard_overhang + 1.0
+                            )
+                        except (ImportError, AttributeError, ValueError):
+                            four_zone_gain = False
                     same_platforms_better_layout = (
                         alternative_platforms > 0
                         and alternative_platforms == standard_platforms
@@ -15926,6 +15967,7 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
                             or alt_alignment <= std_alignment - 40.0
                             or side_balance_gain
                             or paired_base_height_gain
+                            or four_zone_gain
                         )
                     )
                     passed_safety = (
