@@ -635,6 +635,54 @@ def calculate_flexible_loading(
                     best_df = candidate
                     best_summary = recompute_summary(candidate, platform_df)
 
+    # Konsekutive kurze Rohlinge zuerst auf vier Stellflaechen verteilen.
+    # Danach oberseitige lange Brueckenlagen mit den unveraenderten
+    # physikalischen Auflager-/Geometriepruefungen rekonstruieren.
+    if two_lane and allow_stack and allow_beside and len(records) >= 10:
+        from loading_four_zone_seed import try_four_zone_short_base
+
+        def seeded_valid(candidate):
+            ignored = {'Unterbau', 'Kantholz', 'Bundeinlage', 'Einlage', 'Lagenholz'}
+            real = candidate[~candidate.Typ.isin(ignored)]
+            wanted = sorted(str(row['Einheit_ID']) for row in records)
+            return (
+                sorted(real.Einheit_ID.astype(str).tolist()) == wanted
+                and find_geometry_conflicts(candidate, platform_df).empty
+                and support_chain_issues(candidate, platform_df).empty
+                and physical_conflicts(candidate).empty
+            )
+
+        seeded_candidate, seeded_reason = try_four_zone_short_base(
+            records, platform_row,
+            init_platform_state=init_platform_state,
+            can_place_stable=can_place_stable,
+            commit_place=commit_place,
+            validate=seeded_valid,
+            quality=load_quality,
+            base_default=base_default, layer_default=layer_default,
+            gap_default=gap_default,
+            prevent_wide_on_narrow=prevent_wide_on_narrow,
+            min_support_ratio=min_support_ratio,
+            max_unsupported_length_mm=max_unsupported_length_mm,
+            max_unsupported_side_mm=max_unsupported_side_mm,
+            max_unsupported_length_percent=max_unsupported_length_percent,
+            max_unsupported_side_percent=max_unsupported_side_percent,
+            prefer_support_quality=prefer_support_quality,
+        )
+        if not seeded_candidate.empty:
+            seeded_score = _candidate_score(seeded_candidate)
+            if best_score is None or seeded_score < best_score:
+                best_df = seeded_candidate
+                best_score = seeded_score
+                best_summary = recompute_summary(seeded_candidate, platform_df)
+                trace_event('Vier_Zonen_Kurzbasis_uebernommen',
+                            Pritsche=str(platform_row.get('Pritsche', '')),
+                            Bewertung=seeded_score)
+        else:
+            trace_event('Vier_Zonen_Kurzbasis_abgelehnt',
+                        Pritsche=str(platform_row.get('Pritsche', '')),
+                        Grund=seeded_reason)
+
     # Zusaetzlicher zweispuriger 2x2-Suchweg: freie Stellflaechen auch
     # vorne/hinten pruefen. Die alten festen Stapel bleiben unveraendert.
     # Die physische Reihenfolge bleibt beim Flächensucher unten -> oben.
