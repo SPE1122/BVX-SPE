@@ -81,6 +81,14 @@ def report():
     # Reproduce the UI's STANDARD and optional ALTERNATIVE computations
     # independently; the UI comparison is not part of this callable.
     out = {}
+    import loading_four_zone_seed as seed_module
+    original_trace = seed_module.trace_event
+    seed_trace = []
+    def collect_seed_trace(event, **details):
+        if event == "Vier_Zonen_Kurzbasis":
+            seed_trace.append(details)
+        return original_trace(event, **details)
+    seed_module.trace_event = collect_seed_trace
     for mode in ("standard", "alternative"):
         args = dict(common)
         args.update(
@@ -114,7 +122,9 @@ def report():
             "geometry_conflicts": len(app.find_geometry_conflicts(placements, used)),
             "support_conflicts": len(app._pinned_manual_support_chain_issues(placements, used)),
             "platform_names": used["Pritsche"].astype(str).tolist(),
+            "four_zone_search_trace": list(seed_trace),
         }
+        seed_trace.clear()
     return {
         "reference": "2026-12-29, Educa diagnostic, anonymized inputs",
         "original_export": {
