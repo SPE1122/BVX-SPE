@@ -671,7 +671,31 @@ def calculate_flexible_loading(
         )
         if not seeded_candidate.empty:
             seeded_score = _candidate_score(seeded_candidate)
-            if best_score is None or seeded_score < best_score:
+            seeded_pairs = laengspaare_je_seite(seeded_candidate, platform_row)
+            previous_pairs = (
+                laengspaare_je_seite(best_df, platform_row)
+                if not best_df.empty else 0
+            )
+            seeded_height = float((seeded_candidate.loc[
+                seeded_candidate['Typ'].astype(str).isin(('Bauteil', 'Bund')),
+                'Z_mm'] + seeded_candidate.loc[
+                seeded_candidate['Typ'].astype(str).isin(('Bauteil', 'Bund')),
+                'Höhe_mm']).max())
+            old_height = float((best_df.loc[
+                best_df['Typ'].astype(str).isin(('Bauteil', 'Bund')),
+                'Z_mm'] + best_df.loc[
+                best_df['Typ'].astype(str).isin(('Bauteil', 'Bund')),
+                'Höhe_mm']).max()) if not best_df.empty else float('inf')
+            trace_event('Vier_Zonen_Kurzbasis_Vergleich',
+                        Pritsche=str(platform_row.get('Pritsche', '')),
+                        Paarseiten_vorher=previous_pairs, Paarseiten_neu=seeded_pairs,
+                        Hoehe_vorher=old_height, Hoehe_neu=seeded_height,
+                        Bewertung_vorher=best_score, Bewertung_neu=seeded_score)
+            better_coverage = (
+                seeded_pairs == 2 and previous_pairs < 2
+                and seeded_height <= old_height + .1
+            )
+            if best_score is None or seeded_score < best_score or better_coverage:
                 best_df = seeded_candidate
                 best_score = seeded_score
                 best_summary = recompute_summary(seeded_candidate, platform_df)
