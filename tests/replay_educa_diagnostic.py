@@ -81,14 +81,18 @@ def report():
     # Reproduce the UI's STANDARD and optional ALTERNATIVE computations
     # independently; the UI comparison is not part of this callable.
     out = {}
-    import loading_four_zone_seed as seed_module
-    original_trace = seed_module.trace_event
     seed_trace = []
-    def collect_seed_trace(event, **details):
-        if event == "Vier_Zonen_Kurzbasis":
-            seed_trace.append(details)
-        return original_trace(event, **details)
-    seed_module.trace_event = collect_seed_trace
+    try:
+        import loading_four_zone_seed as seed_module
+    except ImportError:
+        seed_module = None
+    if seed_module is not None:
+        original_trace = seed_module.trace_event
+        def collect_seed_trace(event, **details):
+            if event == "Vier_Zonen_Kurzbasis":
+                seed_trace.append(details)
+            return original_trace(event, **details)
+        seed_module.trace_event = collect_seed_trace
     for mode in ("standard", "alternative"):
         args = dict(common)
         args.update(
