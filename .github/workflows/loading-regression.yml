@@ -31,6 +31,8 @@ jobs:
           cp candidate/tests/loading_regression.py baseline/tests/loading_regression.py
           mkdir -p baseline/tests/fixtures
           cp candidate/tests/fixtures/loading_regression_cases.json baseline/tests/fixtures/loading_regression_cases.json
+          cp candidate/tests/replay_educa_diagnostic.py baseline/tests/replay_educa_diagnostic.py
+          cp candidate/tests/fixtures/educa_20261229_inputs.py baseline/tests/fixtures/educa_20261229_inputs.py
       - name: Python-Dateien kompilieren
         run: |
           python -m py_compile candidate/bvx_auswertung_streamlit.py candidate/verlade_varianten_flex.py candidate/tests/loading_regression.py
@@ -55,6 +57,30 @@ jobs:
       - name: Keine Verschlechterung oder ungepruefte Sicherheitsfehler zulassen
         working-directory: candidate
         run: python tests/loading_regression.py --compare ../baseline-report.json ../candidate-report.json
+      - name: Educa Originaldiagnose mit bisherigem main nachrechnen
+        working-directory: baseline
+        run: python tests/replay_educa_diagnostic.py --output ../baseline-educa.json
+      - name: Educa Originaldiagnose mit Entwicklungsstand nachrechnen
+        working-directory: candidate
+        run: python tests/replay_educa_diagnostic.py --output ../candidate-educa.json
+      - name: Educa Ergebnisse vergleichen
+        working-directory: candidate
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          old=json.loads(Path('../baseline-educa.json').read_text())
+          new=json.loads(Path('../candidate-educa.json').read_text())
+          for mode, result in new['results'].items():
+              prior=old['results'][mode]
+              print(mode, 'Alt:', prior, 'Neu:', result)
+              assert result['physical_collisions'] == 0, 'Physische Kollision im Educa Auftrag'
+              assert result['geometry_conflicts'] == 0, 'Bauteilkollision im Educa Auftrag'
+              assert result['support_conflicts'] == 0, 'Auflagekettenfehler im Educa Auftrag'
+              assert result['fuhren'] <= prior['fuhren'], 'Mehr Fuhren im Educa Auftrag'
+              assert result['pritschen'] <= prior['pritschen'], 'Mehr Pritschen im Educa Auftrag'
+              assert result['unloaded_units'] <= prior['unloaded_units'], 'Mehr ungeladene Teile im Educa Auftrag'
+          PY
       - name: Testberichte hochladen
         if: always()
         uses: actions/upload-artifact@v4
@@ -63,4 +89,6 @@ jobs:
           path: |
             baseline-report.json
             candidate-report.json
+            baseline-educa.json
+            candidate-educa.json
           if-no-files-found: ignore
