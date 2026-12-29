@@ -1367,6 +1367,10 @@ def can_place(state: Dict[str, Any], x: float, y: float, z: float, length: float
     # V119: echte Bauteile/Bunde dürfen sich im Raum nicht überschneiden.
     if _collides_with_existing_real_load(state, x, y, z, length, width, height):
         return False
+    # Physisch erzeugte Auflager duerfen auch durch spaeter platzierte
+    # Bauteile nie durchdrungen werden (auch nicht auf einer anderen Bahn).
+    if _collides_with_existing_physical_support(state, x, y, z, length, width, height):
+        return False
     return True
 
 
@@ -1434,6 +1438,30 @@ def _collides_with_existing_real_load(state: Dict[str, Any], x: float, y: float,
         if box is None:
             continue
         if _boxes_overlap_3d(candidate, box, tol=1.0):
+            return True
+    return False
+
+
+def _collides_with_existing_physical_support(
+    state: Dict[str, Any], x: float, y: float, z: float,
+    length: float, width: float, height: float,
+) -> bool:
+    """Reject load units penetrating existing physical supports.
+
+    Unlike the legacy real-load collision guard, this also checks Unterbau and
+    real helper geometry. Tangential contact remains valid.
+    """
+    candidate = (
+        float(x), float(x) + float(length),
+        float(y), float(y) + float(width),
+        float(z), float(z) + float(height),
+    )
+    physical_types = {'Unterbau', 'Kantholz', 'Bundeinlage', 'Einlage', 'Lagenholz'}
+    for existing in state.get('placements', []) or []:
+        if str(existing.get('Typ', '')).strip() not in physical_types:
+            continue
+        box = _row_box_values(existing)
+        if box is not None and _boxes_overlap_3d(candidate, box, tol=0.0):
             return True
     return False
 
@@ -6161,6 +6189,13 @@ def apply_main_loading_postprocess(
             continue
         old_ids = sorted(_loaded_block_unit_ids_for_quality(old_rows))
         new_ids = sorted(_loaded_block_unit_ids_for_quality(new_rows))
+        old_safe = _loading_platform_geometry_safe(old_rows, deck)
+        new_safe = _loading_platform_geometry_safe(new_rows, deck)
+        # Keine unvollstaendige oder physisch kollidierende Nachbearbeitung
+        # akzeptieren: nur eine nachgewiesen gueltige Rohverladung restaurieren.
+        if old_safe and (old_ids != new_ids or not new_safe):
+            revert_platforms.append(pname)
+            continue
         if old_ids != new_ids:
             continue
         protected_stacks = (
@@ -6176,7 +6211,7 @@ def apply_main_loading_postprocess(
             or after['overhang_mm'] > before['overhang_mm'] + 1.0
             or after['height_mm'] > before['height_mm'] + 1.0
         )
-        if (protected_stacks or worse_final_position) and _loading_platform_geometry_safe(old_rows, deck):
+        if (protected_stacks or worse_final_position) and old_safe:
             revert_platforms.append(pname)
     if revert_platforms:
         untouched = result.loc[
@@ -8077,6 +8112,10 @@ def create_variant_a_loading_plan(
                 ).empty:
                     loaded_ids = []
         if set(wanted_ids) != set(loaded_ids):
+            return False, pd.DataFrame(), pd.DataFrame()
+        # Auch bei erfolgreicher Bauteilbelegung duerfen Unterbau und Ladung
+        # nicht ineinander stehen. Diese Pruefung fehlte am Blockabschluss.
+        if not _loading_platform_geometry_safe(loaded, platform_row):
             return False, pd.DataFrame(), pd.DataFrame()
         # Die vollständige Auflagergeometrie für Nachbearbeitung und
         # Sicherheitsprüfung erhalten; nur echte Ladungen wurden oben verglichen.
