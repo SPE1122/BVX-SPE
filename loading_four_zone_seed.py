@@ -78,6 +78,7 @@ def try_four_zone_short_base(
         return state
 
     best, best_score, attempts = empty, None, 0
+    failures = {}
     sequences = (
         ((0, 0), (1, 0), (0, 1), (1, 1)),
         ((0, 1), (1, 1), (0, 0), (1, 0)),
@@ -94,6 +95,7 @@ def try_four_zone_short_base(
         placed = []
         order = {}
         valid = True
+        failure = ''
         for i, unit in enumerate(prefix):
             side, fore = sequence[i % 4]
             stack = i // 4
@@ -103,18 +105,21 @@ def try_four_zone_short_base(
             l, w, h, mass = (float(unit[k]) for k in
                               ("Länge_mm", "Breite_mm", "Höhe_mm", "Gewicht_kg"))
             if not can_place_stable(state, unit, x, y, z, l, w, h, mass):
+                failure = 'short_base_' + str(i)
                 valid = False
                 break
             commit_place(state, unit, x, y, z, l, w, h, 0, "Vier-Zonen-Kurzbasis")
             placed.append((x, y, z, l, w, h))
             order[str(unit["Einheit_ID"])] = i
         if not valid:
+            failures[failure] = failures.get(failure, 0) + 1
             continue
 
         for i, unit in enumerate(records[len(prefix):], len(prefix)):
             l, w, h, mass = (float(unit[k]) for k in
                               ("Länge_mm", "Breite_mm", "Höhe_mm", "Gewicht_kg"))
             if w > half + .01:
+                failure = 'wide_upper_' + str(i)
                 valid = False
                 break
             y_options = (
@@ -167,6 +172,7 @@ def try_four_zone_short_base(
                     )
                     options.append((score, x, y, z))
             if not options:
+                failure = 'upper_no_options_' + str(i)
                 valid = False
                 break
             _, x, y, z = min(options)
@@ -176,21 +182,25 @@ def try_four_zone_short_base(
             order[str(unit["Einheit_ID"])] = i
 
         if not valid:
+            failures[failure] = failures.get(failure, 0) + 1
             continue
         candidate = pd.DataFrame(state["placements"])
         real = candidate[candidate["Typ"].astype(str).isin(("Bauteil", "Bund"))]
         wanted_ids = sorted(str(r["Einheit_ID"]) for r in records)
         if sorted(real["Einheit_ID"].astype(str).tolist()) != wanted_ids:
+            failures['identity'] = failures.get('identity', 0) + 1
             continue
         if not _respects_order(real, order):
+            failures['order'] = failures.get('order', 0) + 1
             continue
         if not validate(candidate):
+            failures['validation'] = failures.get('validation', 0) + 1
             continue
         score = float(quality(candidate, deck)["score"])
         if best_score is None or score < best_score:
             best, best_score = candidate, score
     trace_event("Vier_Zonen_Kurzbasis", Pritsche=str(deck.get("Pritsche", "")),
                 Kurzteile=len(prefix), Platzierungspruefungen=attempts,
-                Gueltig=not best.empty, Bewertung=best_score)
+                Gueltig=not best.empty, Bewertung=best_score, Fehler=failures)
     return best, ("Four-zone short base validated" if not best.empty
                   else "No valid four-zone bridge layout")
