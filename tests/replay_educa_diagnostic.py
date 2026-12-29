@@ -96,7 +96,13 @@ def report():
             & placements["Pritsche"].astype(str).ne("NICHT VERLADEN")
         ]
         conflicts = app._pinned_manual_physical_conflicts(placements)
+        import verlade_varianten_flex as variants
+        pairs = sum(variants.laengspaare_je_seite(placements, deck)
+                    for _, deck in used.iterrows())
+        height = float((real["Z_mm"] + real["Höhe_mm"]).max()) if not real.empty else 0.
         out[mode] = {
+            "front_rear_pair_sides": int(pairs),
+            "max_load_height_mm": round(height, 1),
             "fuhren": len(log), "pritschen": len(used),
             "placed_units": len(real),
             "unloaded_units": int((
