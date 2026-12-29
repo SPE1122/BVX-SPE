@@ -138,8 +138,8 @@ if __name__ == "__main__":
     if args.output:
         args.output.write_text(encoded + "\n", encoding="utf-8")
     print(encoded)
-    # A failing replay is a finding, not a silently 'successful' transport.
+    # Replay produces evidence even when the OLD baseline is unsafe.
+    # The mandatory safety gate is in the comparing workflow step.
     for key, item in result["results"].items():
         if item["physical_collisions"] or item["geometry_conflicts"] or item["support_conflicts"]:
             print("SICHERHEITSFEHLER im", key, file=sys.stderr)
-            raise SystemExit(1)
