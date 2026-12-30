@@ -10831,6 +10831,40 @@ def _pdf_add_visible_spacer_rows(rows: pd.DataFrame, platform: pd.Series, view: 
 
     helpers = []
     required_cols = set(rows.columns)
+    # PDF only: do not paint two superimposed outlines when identical
+    # packing timbers are projected from separate Y lanes in side view
+    # (or separate X positions in the end view).
+    helper_types = {'Unterbau', 'Kantholz', 'Bundeinlage', 'Einlage', 'Lagenholz'}
+    existing_physical_helpers = rows.loc[
+        rows['Typ'].astype(str).isin(helper_types)
+    ].copy() if 'Typ' in rows else pd.DataFrame()
+    projection_keys = set()
+
+    def projected_key(x, y, z, lx, by, hz):
+        if view in ('side', 'side_left', 'side_right'):
+            return ('side', round(x, 1), round(z, 1),
+                    round(lx, 1), round(hz, 1))
+        if view in ('front', 'back'):
+            return ('end', round(y, 1), round(z, 1),
+                    round(by, 1), round(hz, 1))
+        return ('full', round(x, 1), round(y, 1), round(z, 1),
+                round(lx, 1), round(by, 1), round(hz, 1))
+
+    for _, physical in existing_physical_helpers.iterrows():
+        projection_keys.add(projected_key(
+            safe_number(physical.get('X_mm')), safe_number(physical.get('Y_mm')),
+            safe_number(physical.get('Z_mm')), safe_number(physical.get('Länge_mm')),
+            safe_number(physical.get('Breite_mm')), safe_number(physical.get('Höhe_mm')),
+        ))
+
+    def append_visible_helper(source, typ, label, x, y, z, lx, by, hz):
+        if lx <= 0 or by <= 0 or hz <= 0:
+            return
+        key = projected_key(x, y, z, lx, by, hz)
+        if key in projection_keys:
+            return
+        projection_keys.add(key)
+        helpers.append(helper_row(source, typ, label, x, y, z, lx, by, hz))
 
     def helper_row(source: Optional[pd.Series], typ: str, label: str, x: float, y: float, z: float, lx: float, by: float, hz: float) -> Dict[str, Any]:
         base = {col: '' for col in required_cols}
@@ -10857,16 +10891,50 @@ def _pdf_add_visible_spacer_rows(rows: pd.DataFrame, platform: pd.Series, view: 
         })
         return base
 
-    # V118: Kantholz erste Lage weiterhin längs als einfache Unterlage anzeigen,
-    # aber nur über die physische Pritschenlänge. Im Überhang vorne/hinten darf
-    # das Kantholz weder optisch noch fachlich als durchgehendes Auflager wirken.
-    if base_height > 0:
+    # Nur Zeichnung: das Kantholz darf nicht als massive, die gesamte
+    # Pritschenbreite bedeckende Platte erscheinen. Die Positionierung
+    # ist schematisch (genaue Auflager sind nur explizit gespeicherte
+    # Unterbau-Zeilen). Längs wird im Seitenriss eine Kontur gezeichnet;
+    # in der Front/Rückansicht pro belegter Breitenbahn ein schmaler Balken.
+    # Niemals ein zusätzliches Kantholz auf bereits vorhandene reale
+    # Unterbau-/Kantholz-Geometrie legen.
+    physical_base_present = (
+        not existing_physical_helpers.empty
+        and (
+            pd.to_numeric(existing_physical_helpers['Z_mm'], errors='coerce')
+            .fillna(0.0).lt(base_height - .1)
+        ).any()
+    )
+    if base_height > 0 and not physical_base_present:
         base_len = safe_number(platform.get('Länge_mm'), 0.0)
         over_back = safe_number(platform.get('Überhang_hinten_mm'), 0.0)
-        min_y = safe_number(rows['Y_mm'].min(), 0.0)
-        max_y = safe_number((rows['Y_mm'] + rows['Breite_mm']).max(), min_y)
-        if base_len > 0 and max_y > min_y:
-            helpers.append(helper_row(None, 'Kantholz', _fmt_bsd_mm_label('Kantholz', base_height), over_back, min_y, 0.0, base_len, max(0.0, max_y - min_y), base_height))
+        load_rows = rows.loc[~rows['Typ'].astype(str).isin(helper_types)].copy()
+        load_rows = load_rows.loc[
+            pd.to_numeric(load_rows['Z_mm'], errors='coerce').fillna(0.0)
+            .le(base_height + .1)
+        ]
+        if base_len > 0 and not load_rows.empty:
+            occupied = sorted(
+                (safe_number(r.get('Y_mm')),
+                 safe_number(r.get('Y_mm')) + safe_number(r.get('Breite_mm')))
+                for _, r in load_rows.iterrows()
+                if safe_number(r.get('Breite_mm')) > 0
+            )
+            lanes = []
+            for lo, hi in occupied:
+                if lanes and lo < lanes[-1][1] - .1:
+                    lanes[-1] = (min(lo, lanes[-1][0]), max(hi, lanes[-1][1]))
+                else:
+                    lanes.append((lo, hi))
+            strip_width = min(120., max(20., base_height))
+            for lo, hi in lanes:
+                centre = (lo + hi) / 2.
+                y = max(lo, min(hi-strip_width, centre-strip_width/2.))
+                append_visible_helper(
+                    None, 'Kantholz', 'Kantholz schematisch',
+                    over_back, y, 0., base_len, min(strip_width, hi-lo),
+                    base_height,
+                )
 
     # Zwischenlagen: vor allem Bundeinlage/Lagenholz zwischen separaten Bundlagen.
     # Die Positionen entsprechen den Z-Sprüngen im Ladeplan BSD.
@@ -10901,7 +10969,12 @@ def _pdf_add_visible_spacer_rows(rows: pd.DataFrame, platform: pd.Series, view: 
         if key in existing:
             continue
         existing.add(key)
-        helpers.append(helper_row(r, spacer_type, spacer_label, safe_number(r.get('X_mm')), safe_number(r.get('Y_mm')), z_spacer, safe_number(r.get('Länge_mm')), safe_number(r.get('Breite_mm')), spacer_h))
+        append_visible_helper(
+            r, spacer_type, spacer_label,
+            safe_number(r.get('X_mm')), safe_number(r.get('Y_mm')),
+            z_spacer, safe_number(r.get('Länge_mm')),
+            safe_number(r.get('Breite_mm')), spacer_h,
+        )
 
     if not helpers:
         return rows
