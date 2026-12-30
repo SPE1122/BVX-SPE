@@ -153,12 +153,27 @@ class HybridCompactionTests(unittest.TestCase):
         rows = pd.DataFrame(ground)
         side = app._pdf_add_visible_spacer_rows(rows, deck, "side")
         front = app._pdf_add_visible_spacer_rows(rows, deck, "front")
+        # Restore the original V118 PDF: one broad 80mm representation
+        # across the load, not separate schematic strips per lane.
         self.assertEqual(int(side.Typ.eq("Kantholz").sum()), 1)
-        self.assertEqual(int(front.Typ.eq("Kantholz").sum()), 2)
-        self.assertEqual(int(side.Typ.eq("Bundeinlage").sum()), 1)
+        self.assertEqual(int(front.Typ.eq("Kantholz").sum()), 1)
+        self.assertEqual(int(side.Typ.eq("Bundeinlage").sum()), 2)
         self.assertEqual(int(front.Typ.eq("Bundeinlage").sum()), 2)
-        self.assertLessEqual(float(front.loc[front.Typ.eq("Kantholz"),"Breite_mm"].max()),120.)
-        # Real physical support is authoritative: never overlay a synthetic base.
+        self.assertEqual(
+            str(side.loc[side.Typ.eq("Kantholz"), "Ansicht_Label"].iloc[0]),
+            "Kantholz 80",
+        )
+        self.assertAlmostEqual(
+            float(side.loc[side.Typ.eq("Kantholz"),"Höhe_mm"].iloc[0]),80.
+        )
+        self.assertAlmostEqual(
+            float(side.loc[side.Typ.eq("Kantholz"),"Länge_mm"].iloc[0]),7600.
+        )
+        self.assertAlmostEqual(
+            float(front.loc[front.Typ.eq("Kantholz"),"Breite_mm"].iloc[0]),2480.
+        )
+        # This restores *drawing* behavior; physical support rows remain
+        # a separate safety/engineering source of truth.
         actual_support = pd.DataFrame([{
             "Typ":"Unterbau", "Einheit_ID":"UB", "X_mm":2000.,
             "Y_mm":10., "Z_mm":0., "Länge_mm":1600.,
@@ -167,7 +182,7 @@ class HybridCompactionTests(unittest.TestCase):
         visible = app._pdf_add_visible_spacer_rows(
             pd.concat([rows,actual_support],ignore_index=True),deck,"side"
         )
-        self.assertEqual(int(visible.Typ.eq("Kantholz").sum()),0)
+        self.assertEqual(int(visible.Typ.eq("Kantholz").sum()),1)
 
 
 if __name__ == "__main__":
