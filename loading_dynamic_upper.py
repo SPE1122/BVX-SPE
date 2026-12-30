@@ -608,11 +608,17 @@ def distribute_short_parts_on_lower_surfaces(
             new_rows = pd.DataFrame(improved)
             output = pd.concat([output.loc[~mask], new_rows],
                                ignore_index=True, sort=False)
+            shortest=min(float(r["Länge_mm"]) for r in original_rows)
+            short_limit=1.7*shortest
             report.append({
                 "Pritsche": pname,
                 "Höhe vorher mm": round(max_before, 1),
                 "Höhe nachher mm": round(max_after, 1),
                 "Neu verteilte kurze Elemente": moves,
+                "Kurzbauteil-Stapelkontakte vorher":
+                    _short_on_short_links(original_rows,short_limit),
+                "Kurzbauteil-Stapelkontakte nachher":
+                    _short_on_short_links(improved,short_limit),
             })
     if not report:
         return original, recompute_summary(original, platforms), []
