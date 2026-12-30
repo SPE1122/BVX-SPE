@@ -15681,6 +15681,8 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
             'try_length_first_compare': bool(try_length_first_compare),
             'flexible_lane_compare': bool(flexible_lane_compare),
             'four_zone_compare': bool(four_zone_compare),
+            'dynamic_length_compare': bool(dynamic_length_compare),
+            'longitudinal_mode': str(longitudinal_mode),
             'flexible_width_compare': bool(flexible_width_compare),
             'prefer_side_balance': bool(prefer_side_balance),
             'max_fuhren': int(max_fuhren),
@@ -15759,7 +15761,16 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
     plan_is_stale = False
     if verladeart == 'Automatisch':
         stored_plan = st.session_state.get('automatic_loading_plan_v84')
-        if recalculate_requested or not isinstance(stored_plan, dict):
+        # Der aktuelle UI-Modus muss mit der tatsächlich berechneten
+        # Verladungsvariante übereinstimmen. Frühere Entwicklungsstände
+        # speicherten diese Auswahl nicht in der Signatur: so konnte ein
+        # bereits gespeicherter Null-Ladeplan nach dem Moduswechsel ohne
+        # neue Berechnung weiter angezeigt werden.
+        mode_has_changed = (
+            isinstance(stored_plan, dict)
+            and str(stored_plan.get('longitudinal_mode', '')) != str(longitudinal_mode)
+        )
+        if recalculate_requested or not isinstance(stored_plan, dict) or mode_has_changed:
             diagnostic_snapshot = make_snapshot(
                 diagnostic_current_settings, sorted_parts_for_loading,
                 options_edit, pritschen_edit, standards,
@@ -15815,7 +15826,8 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
                     'kein Standardvergleich.'
                     if has_placed else
                     'Dynamische Längsverladung: keine gültige Anordnung '
-                    'für alle ausgewählten Bauteile gefunden.'
+                    'gefunden. Bitte die freigegebenen Pritschen und '
+                    'die Diagnose Längsverladung prüfen.'
                 )
             if four_zone_compare:
                 # Eigenständiger Modus: nicht gegen die Standard-Verladung
@@ -16181,6 +16193,7 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
                     else pd.DataFrame()
                 ),
                 'signature': automatic_input_signature,
+                'longitudinal_mode': str(longitudinal_mode),
                 'placements': placements_df,
                 'summary': summary_df,
                 'platforms': platforms_used_df,
