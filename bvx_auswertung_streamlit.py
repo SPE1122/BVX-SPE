@@ -17237,7 +17237,29 @@ def main():
 
     with st.sidebar:
         st.header('Modul')
-        module = st.radio('Bereich wählen', ['BVX Auswertung', 'Verladeplanung'], index=0)
+        module = st.radio(
+            'Bereich wählen',
+            ['BVX Auswertung', 'Verladeplanung – Original', 'Verladeplanung – Entwicklung'],
+            index=0, key='bvx_module_selection_v140',
+        )
+        # Die Verladedaten der beiden Programme nicht in derselben
+        # Streamlit-Sitzung vermischen. Beim Wechsel werden laufende
+        # Planzustaende zurueckgesetzt; die Programme und die Eingabe-
+        # Uploader bleiben voneinander getrennt.
+        previous_module = st.session_state.get('_bvx_active_loading_module_v140')
+        if previous_module != module:
+            preserved = {
+                'bvx_module_selection_v140', '_bvx_active_loading_module_v140',
+                'analysis_upload',
+                'original_loading_upload_v140', 'original_parts_excel_upload_v140',
+                'original_transport_excel_upload_v140', 'original_logo_upload_v140',
+                'development_loading_upload_v140', 'development_parts_excel_upload_v140',
+                'development_transport_excel_upload_v140', 'development_logo_upload_v140',
+            }
+            for session_key in list(st.session_state.keys()):
+                if session_key not in preserved:
+                    del st.session_state[session_key]
+            st.session_state['_bvx_active_loading_module_v140'] = module
 
         st.divider()
         if module == 'BVX Auswertung':
@@ -17254,29 +17276,35 @@ def main():
             if analysis_file:
                 st.success(f'{analysis_file.name}')
         else:
-            st.subheader('Verlade Import')
+            is_development = module == 'Verladeplanung – Entwicklung'
+            upload_prefix = 'development' if is_development else 'original'
+            st.subheader('Verlade Import – Entwicklung' if is_development else 'Verlade Import – Original')
+            if is_development:
+                st.caption('Testversion: Änderungen hier verändern den gesicherten Originalalgorithmus nicht.')
+            else:
+                st.caption('Originalstand vom 30.12.2026 · Rückfalllösung')
             loading_file = st.file_uploader(
                 'BVX-Datei für Verladung hochladen',
                 type=['bvx', 'BVX'],
-                key='loading_upload',
+                key=f'{upload_prefix}_loading_upload_v140',
                 help='Eigenständiger Import für Verladeplanung.'
             )
             parts_excel_file = st.file_uploader(
                 'Bauteile-Excel laden, falls keine BVX vorhanden ist',
                 type=['xlsx'],
-                key='parts_excel_upload',
+                key=f'{upload_prefix}_parts_excel_upload_v140',
                 help='Excel mit Blatt Bauteile oder Produktionsliste: Länge/Breite in m oder mm, Höhe in mm, STK, Bezeichnung, Pak usw.'
             )
             transport_excel_file = st.file_uploader(
                 'Excel Pritschen/Fuhren laden',
                 type=['xlsx'],
-                key='transport_excel_upload',
+                key=f'{upload_prefix}_transport_excel_upload_v140',
                 help='Stammdaten mit Fuhrenoptionen, Pritschen und Standards.'
             )
             logo_file = st.file_uploader(
                 'Logo für Dokumente hochladen (optional)',
                 type=['png', 'jpg', 'jpeg'],
-                key='logo_upload',
+                key=f'{upload_prefix}_logo_upload_v140',
                 help='Optionales Dokument-Logo für PDF/Excel. Das eingebaute App-Logo steht nur oben in der App.'
             )
             analysis_file = None
@@ -17291,8 +17319,16 @@ def main():
 
     if module == 'BVX Auswertung':
         render_analysis_module(analysis_file)
-    else:
+    elif module == 'Verladeplanung – Original':
         render_loading_module(loading_file, transport_excel_file, logo_file, parts_excel_file)
+    else:
+        # Eigene, geklonte Moduldatei. Die bisherige Original-Verladelogik
+        # bleibt erhalten und wird hier nicht aufgerufen.
+        import verladeplanung_entwicklung as development
+        st.info('ENTWICKLUNGSVERSION · Die Original-Verladeplanung bleibt unverändert.')
+        development.render_loading_module(
+            loading_file, transport_excel_file, logo_file, parts_excel_file,
+        )
 
 
 if __name__ == '__main__':
