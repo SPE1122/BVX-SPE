@@ -89,8 +89,8 @@ def report():
     if seed_module is not None:
         original_trace = seed_module.trace_event
         def collect_seed_trace(event, **details):
-            if event == "Vier_Zonen_Kurzbasis":
-                seed_trace.append(details)
+            if event in ("Vier_Zonen_Kurzbasis", "Vier_Zonen_Kurzbasis_Vergleich"):
+                seed_trace.append({"stage": event, **details})
             return original_trace(event, **details)
         seed_module.trace_event = collect_seed_trace
     for mode in ("standard", "alternative"):
