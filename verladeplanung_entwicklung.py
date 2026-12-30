@@ -15425,6 +15425,7 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
             'Hintereinander – zweispurige Verladung (Vergleich)',
             'Links/Rechts + Vorne/Hinten (Test)',
             'Dynamische Längsverladung (Test)',
+            'Kombiniert – dynamisch unten, kompakt oben (Test)',
         ],
         # Die Beschriftung betrifft nur die Anzeige. Der interne Wert
         # bleibt unverändert, damit die Verladeverfahren und ihre
@@ -15443,8 +15444,19 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
     try_length_first_compare = longitudinal_mode == 'Hintereinander – breite/mittige Elemente (Vergleich)'
     flexible_lane_compare = longitudinal_mode == 'Hintereinander – zweispurige Verladung (Vergleich)'
     four_zone_compare = longitudinal_mode == 'Links/Rechts + Vorne/Hinten (Test)'
-    dynamic_length_compare = longitudinal_mode == 'Dynamische Längsverladung (Test)'
-    if dynamic_length_compare:
+    hybrid_compare = longitudinal_mode == 'Kombiniert – dynamisch unten, kompakt oben (Test)'
+    dynamic_length_compare = (
+        longitudinal_mode == 'Dynamische Längsverladung (Test)' or hybrid_compare
+    )
+    if hybrid_compare:
+        st.caption(
+            'Kombinierte Entwicklung: die geprüfte dynamische Grundbelegung '
+            'bleibt bestehen. Nur obere Bauteile werden für eine geringere '
+            'Ladehöhe neu angeordnet, sofern Auflage, Kollision, Schwerpunkt '
+            'und Reihenfolge gültig bleiben. Ohne sichere Verbesserung wird '
+            'der unveränderte dynamische Plan verwendet.'
+        )
+    elif dynamic_length_compare:
         st.caption(
             'Testverfahren besonders für kurze, ähnliche Elemente. Bei längeren '
             'oder gemischten Elementen kann die Verladung unvollständig oder '
@@ -15720,6 +15732,7 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
             'flexible_lane_compare': bool(flexible_lane_compare),
             'four_zone_compare': bool(four_zone_compare),
             'dynamic_length_compare': bool(dynamic_length_compare),
+            'hybrid_compare': bool(hybrid_compare),
             'longitudinal_mode': str(longitudinal_mode),
             'flexible_width_compare': bool(flexible_width_compare),
             'prefer_side_balance': bool(prefer_side_balance),
@@ -15852,9 +15865,40 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
 
             # V131: rein optionaler Vergleich. Die Standardberechnung und deren
             # Reihenfolge bleiben die unveränderte Ausgangsbasis.
+            # Kombiniert ist eine eigenständige Entwicklungsoption. Die
+            # Grundverladung wird mit exakt derselben dynamischen Planung
+            # wie zuvor berechnet. Eine nachgelagerte, einmalige obere
+            # Verdichtung darf den geprüften Ausgangsplan nie verschlechtern.
+            hybrid_report = []
+            if hybrid_compare and not platforms_used_df.empty and not placements_df.empty:
+                from loading_hybrid_compact import compact_upper_over_dynamic
+                compacted, compact_summary, hybrid_report = compact_upper_over_dynamic(
+                    placements_df, platforms_used_df, plan_units_df,
+                    geometry=find_geometry_conflicts,
+                    support_chain=_pinned_manual_support_chain_issues,
+                    physical=_pinned_manual_physical_conflicts,
+                    recompute_summary=recompute_summary_from_placements,
+                    min_support_ratio=max(.65, float(min_support_width_percent)/100.),
+                )
+                if hybrid_report:
+                    placements_df, summary_df = compacted, compact_summary
             diagnostic_runs = {'standard': placements_df.attrs.get('loading_diagnostics')}
             comparison_text = ''
-            if dynamic_length_compare:
+            if hybrid_compare:
+                if hybrid_report:
+                    line = hybrid_report[0]
+                    comparison_text = (
+                        'Kombinierte Verladung: dynamische Grundbelegung beibehalten; '
+                        f'obere Lage {line["Vorher mm"]:.0f} auf '
+                        f'{line["Nachher mm"]:.0f} mm verdichtet. '
+                        'Alle Sicherheits- und Reihenfolgeprüfungen bestanden.'
+                    )
+                else:
+                    comparison_text = (
+                        'Kombinierte Verladung: keine sichere Höhenverbesserung '
+                        'gefunden. Unveränderter dynamischer Plan beibehalten.'
+                    )
+            elif dynamic_length_compare:
                 has_placed = (
                     placements_df is not None and not placements_df.empty
                     and placements_df['Pritsche'].astype(str).ne('NICHT VERLADEN').any()
@@ -16232,6 +16276,7 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
                 ),
                 'signature': automatic_input_signature,
                 'longitudinal_mode': str(longitudinal_mode),
+                'hybrid_report': hybrid_report,
                 'dynamic_rejections': (
                     placements_df.attrs.get('dynamic_rejections', [])
                     if dynamic_length_compare else []
@@ -16275,6 +16320,9 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
         comparison_text_display = str(st.session_state.get('automatic_loading_plan_v84', {}).get('comparison_text', ''))
         if comparison_text_display:
             st.info(comparison_text_display)
+        hybrid_rows = st.session_state.get('automatic_loading_plan_v84', {}).get('hybrid_report', [])
+        if hybrid_compare and hybrid_rows:
+            st.dataframe(pd.DataFrame(hybrid_rows), hide_index=True, use_container_width=True)
         dynamic_diagnose = st.session_state.get('automatic_loading_plan_v84', {}).get('dynamic_rejections', [])
         if dynamic_length_compare and dynamic_diagnose:
             with st.expander('Dynamische Längsverladung – Ablehnungsgründe je Pritsche', expanded=True):
