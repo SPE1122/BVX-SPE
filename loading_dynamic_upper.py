@@ -109,7 +109,7 @@ def _order_pair_ok(proposed, others, ranks):
 
 
 def _rebuild_upper_layer(rows, deck, ranks, *, geometry, support_chain,
-                         physical, min_ratio, max_attempts=240):
+                         physical, min_ratio, max_attempts=450):
     """Rebuild ALL movable short upper pieces in bottom-to-top load order.
 
     This is a single transaction, not a series of locally accepted edits:
@@ -187,8 +187,31 @@ def _rebuild_upper_layer(rows, deck, ranks, *, geometry, support_chain,
             choices=[]
             inspected=set()
             tries=0
+            # Completely occupied bearing planes must not consume the
+            # entire search budget. With stacked 3.6m / 8m elements,
+            # the first ten long surfaces are often 100% covered by
+            # the next fixed long element. Only scan genuinely exposed
+            # rectangles (partially exposed supports remain candidates).
+            exposed = [
+                r for r in placed
+                if not any(
+                    abs(
+                        float(o["Z_mm"]) -
+                        (float(r["Z_mm"])+float(r["Höhe_mm"]))
+                    ) < .2
+                    and float(o["X_mm"]) <= float(r["X_mm"]) + .1
+                    and float(o["Y_mm"]) <= float(r["Y_mm"]) + .1
+                    and float(o["X_mm"])+float(o["Länge_mm"]) >= (
+                        float(r["X_mm"])+float(r["Länge_mm"])-.1
+                    )
+                    and float(o["Y_mm"])+float(o["Breite_mm"]) >= (
+                        float(r["Y_mm"])+float(r["Breite_mm"])-.1
+                    )
+                    for o in placed if o["Einheit_ID"] != r["Einheit_ID"]
+                )
+            ]
             candidate_surfaces=sorted(
-                placed,
+                exposed,
                 key=lambda r:(
                     0 if float(r["Länge_mm"])>short_limit else 1,
                     float(r["Z_mm"])+float(r["Höhe_mm"]),
