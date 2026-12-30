@@ -398,6 +398,7 @@ def calculate_flexible_loading(
     allow_stack: bool = True,
     allow_beside: bool = True,
     prefer_side_balance: bool = False,
+    four_zone_compare: bool = False,
 ) -> Tuple[pd.DataFrame, pd.DataFrame, str]:
     """Sucht zusätzliche flexible Breiten-/Längslagen, ohne bestehende Pläne zu ändern.
 
@@ -466,8 +467,9 @@ def calculate_flexible_loading(
         if prefer_side_balance:
             score += seitenbalance_kennzahl(candidate, platform_row) * 6.0
             score += flaechenverteilung_kennzahl(candidate, platform_row) * 2.0
-        if two_lane:
-            # Vorne und hinten sind reale, X-maessig getrennte Stellplätze.
+        if four_zone_compare:
+            # Nur der neue, separat gewaehlte Vier-Zonen-Versuch erhaelt
+            # eine Belohnung fuer echte Vorne/Hinten-Stellplaetze.
             # Auch bei gleicher Pritschenzahl einer mittigen Turm-Verladung
             # eine Chance geben. Endgueltige SP-/Auflagepruefung bleibt im Aufrufer.
             score -= 1200.0 * laengspaare_je_seite(candidate, platform_row)
@@ -638,7 +640,7 @@ def calculate_flexible_loading(
     # Konsekutive kurze Rohlinge zuerst auf vier Stellflaechen verteilen.
     # Danach oberseitige lange Brueckenlagen mit den unveraenderten
     # physikalischen Auflager-/Geometriepruefungen rekonstruieren.
-    if two_lane and allow_stack and allow_beside and len(records) >= 10:
+    if four_zone_compare and two_lane and allow_stack and allow_beside and len(records) >= 10:
         from loading_four_zone_seed import try_four_zone_short_base
 
         def seeded_valid(candidate):
@@ -710,7 +712,7 @@ def calculate_flexible_loading(
     # Zusaetzlicher zweispuriger 2x2-Suchweg: freie Stellflaechen auch
     # vorne/hinten pruefen. Die alten festen Stapel bleiben unveraendert.
     # Die physische Reihenfolge bleibt beim Flächensucher unten -> oben.
-    if two_lane and allow_stack and len(records) >= 4 and all(
+    if four_zone_compare and two_lane and allow_stack and len(records) >= 4 and all(
         float(r['Breite_mm']) <= deck_width / 2.0 + 0.01 for r in records
     ):
         from loading_area_search import pack_area_units
