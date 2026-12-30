@@ -81,6 +81,25 @@ def report():
     # Reproduce the UI's STANDARD and optional ALTERNATIVE computations
     # independently; the UI comparison is not part of this callable.
     out = {}
+    seed_trace = []
+    try:
+        import loading_four_zone_seed as seed_module
+    except ImportError:
+        seed_module = None
+    if seed_module is not None:
+        original_trace = seed_module.trace_event
+        def collect_seed_trace(event, **details):
+            if event in ("Vier_Zonen_Kurzbasis", "Vier_Zonen_Kurzbasis_Vergleich"):
+                seed_trace.append({"stage": event, **details})
+            return original_trace(event, **details)
+        seed_module.trace_event = collect_seed_trace
+        import verlade_varianten_flex as flex_module
+        flex_trace_original = flex_module.trace_event
+        def collect_flex_trace(event, **details):
+            if event.startswith("Vier_Zonen_Kurzbasis"):
+                seed_trace.append({"stage": event, **details})
+            return flex_trace_original(event, **details)
+        flex_module.trace_event = collect_flex_trace
     for mode in ("standard", "alternative"):
         args = dict(common)
         args.update(
@@ -96,7 +115,13 @@ def report():
             & placements["Pritsche"].astype(str).ne("NICHT VERLADEN")
         ]
         conflicts = app._pinned_manual_physical_conflicts(placements)
+        import verlade_varianten_flex as variants
+        pairs = sum(variants.laengspaare_je_seite(placements, deck)
+                    for _, deck in used.iterrows())
+        height = float((real["Z_mm"] + real["Höhe_mm"]).max()) if not real.empty else 0.
         out[mode] = {
+            "front_rear_pair_sides": int(pairs),
+            "max_load_height_mm": round(height, 1),
             "fuhren": len(log), "pritschen": len(used),
             "placed_units": len(real),
             "unloaded_units": int((
@@ -108,7 +133,9 @@ def report():
             "geometry_conflicts": len(app.find_geometry_conflicts(placements, used)),
             "support_conflicts": len(app._pinned_manual_support_chain_issues(placements, used)),
             "platform_names": used["Pritsche"].astype(str).tolist(),
+            "four_zone_search_trace": list(seed_trace),
         }
+        seed_trace.clear()
     return {
         "reference": "2026-12-29, Educa diagnostic, anonymized inputs",
         "original_export": {

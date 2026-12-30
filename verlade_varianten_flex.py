@@ -398,6 +398,7 @@ def calculate_flexible_loading(
     allow_stack: bool = True,
     allow_beside: bool = True,
     prefer_side_balance: bool = False,
+    four_zone_compare: bool = False,
 ) -> Tuple[pd.DataFrame, pd.DataFrame, str]:
     """Sucht zusätzliche flexible Breiten-/Längslagen, ohne bestehende Pläne zu ändern.
 
@@ -466,8 +467,9 @@ def calculate_flexible_loading(
         if prefer_side_balance:
             score += seitenbalance_kennzahl(candidate, platform_row) * 6.0
             score += flaechenverteilung_kennzahl(candidate, platform_row) * 2.0
-        if two_lane:
-            # Vorne und hinten sind reale, X-maessig getrennte Stellplätze.
+        if four_zone_compare:
+            # Nur der neue, separat gewaehlte Vier-Zonen-Versuch erhaelt
+            # eine Belohnung fuer echte Vorne/Hinten-Stellplaetze.
             # Auch bei gleicher Pritschenzahl einer mittigen Turm-Verladung
             # eine Chance geben. Endgueltige SP-/Auflagepruefung bleibt im Aufrufer.
             score -= 1200.0 * laengspaare_je_seite(candidate, platform_row)
@@ -635,10 +637,82 @@ def calculate_flexible_loading(
                     best_df = candidate
                     best_summary = recompute_summary(candidate, platform_df)
 
+    # Konsekutive kurze Rohlinge zuerst auf vier Stellflaechen verteilen.
+    # Danach oberseitige lange Brueckenlagen mit den unveraenderten
+    # physikalischen Auflager-/Geometriepruefungen rekonstruieren.
+    if four_zone_compare and two_lane and allow_stack and allow_beside and len(records) >= 10:
+        from loading_four_zone_seed import try_four_zone_short_base
+
+        def seeded_valid(candidate):
+            ignored = {'Unterbau', 'Kantholz', 'Bundeinlage', 'Einlage', 'Lagenholz'}
+            real = candidate[~candidate.Typ.isin(ignored)]
+            wanted = sorted(str(row['Einheit_ID']) for row in records)
+            return (
+                sorted(real.Einheit_ID.astype(str).tolist()) == wanted
+                and find_geometry_conflicts(candidate, platform_df).empty
+                and support_chain_issues(candidate, platform_df).empty
+                and physical_conflicts(candidate).empty
+            )
+
+        seeded_candidate, seeded_reason = try_four_zone_short_base(
+            records, platform_row,
+            init_platform_state=init_platform_state,
+            can_place_stable=can_place_stable,
+            commit_place=commit_place,
+            validate=seeded_valid,
+            quality=load_quality,
+            base_default=base_default, layer_default=layer_default,
+            gap_default=gap_default,
+            prevent_wide_on_narrow=prevent_wide_on_narrow,
+            min_support_ratio=min_support_ratio,
+            max_unsupported_length_mm=max_unsupported_length_mm,
+            max_unsupported_side_mm=max_unsupported_side_mm,
+            max_unsupported_length_percent=max_unsupported_length_percent,
+            max_unsupported_side_percent=max_unsupported_side_percent,
+            prefer_support_quality=prefer_support_quality,
+        )
+        if not seeded_candidate.empty:
+            seeded_score = _candidate_score(seeded_candidate)
+            seeded_pairs = laengspaare_je_seite(seeded_candidate, platform_row)
+            previous_pairs = (
+                laengspaare_je_seite(best_df, platform_row)
+                if not best_df.empty else 0
+            )
+            seeded_height = float((seeded_candidate.loc[
+                seeded_candidate['Typ'].astype(str).isin(('Bauteil', 'Bund')),
+                'Z_mm'] + seeded_candidate.loc[
+                seeded_candidate['Typ'].astype(str).isin(('Bauteil', 'Bund')),
+                'Höhe_mm']).max())
+            old_height = float((best_df.loc[
+                best_df['Typ'].astype(str).isin(('Bauteil', 'Bund')),
+                'Z_mm'] + best_df.loc[
+                best_df['Typ'].astype(str).isin(('Bauteil', 'Bund')),
+                'Höhe_mm']).max()) if not best_df.empty else float('inf')
+            trace_event('Vier_Zonen_Kurzbasis_Vergleich',
+                        Pritsche=str(platform_row.get('Pritsche', '')),
+                        Paarseiten_vorher=previous_pairs, Paarseiten_neu=seeded_pairs,
+                        Hoehe_vorher=old_height, Hoehe_neu=seeded_height,
+                        Bewertung_vorher=best_score, Bewertung_neu=seeded_score)
+            better_coverage = (
+                seeded_pairs == 2 and previous_pairs < 2
+                and seeded_height <= old_height + .1
+            )
+            if best_score is None or seeded_score < best_score or better_coverage:
+                best_df = seeded_candidate
+                best_score = seeded_score
+                best_summary = recompute_summary(seeded_candidate, platform_df)
+                trace_event('Vier_Zonen_Kurzbasis_uebernommen',
+                            Pritsche=str(platform_row.get('Pritsche', '')),
+                            Bewertung=seeded_score)
+        else:
+            trace_event('Vier_Zonen_Kurzbasis_abgelehnt',
+                        Pritsche=str(platform_row.get('Pritsche', '')),
+                        Grund=seeded_reason)
+
     # Zusaetzlicher zweispuriger 2x2-Suchweg: freie Stellflaechen auch
     # vorne/hinten pruefen. Die alten festen Stapel bleiben unveraendert.
     # Die physische Reihenfolge bleibt beim Flächensucher unten -> oben.
-    if two_lane and allow_stack and len(records) >= 4 and all(
+    if four_zone_compare and two_lane and allow_stack and len(records) >= 4 and all(
         float(r['Breite_mm']) <= deck_width / 2.0 + 0.01 for r in records
     ):
         from loading_area_search import pack_area_units
