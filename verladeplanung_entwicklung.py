@@ -15426,6 +15426,16 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
             'Links/Rechts + Vorne/Hinten (Test)',
             'Dynamische Längsverladung (Test)',
         ],
+        # Die Beschriftung betrifft nur die Anzeige. Der interne Wert
+        # bleibt unverändert, damit die Verladeverfahren und ihre
+        # Berechnungssignaturen exakt gleich bleiben.
+        format_func=lambda mode: (
+            f'{mode} – besonders für kurze Elemente'
+            if mode in {
+                'Links/Rechts + Vorne/Hinten (Test)',
+                'Dynamische Längsverladung (Test)',
+            } else mode
+        ),
         index=0,
         key='longitudinal_mode_v137',
         help='Die bewährte Hintereinander-Verladung bleibt unverändert.',
@@ -15436,18 +15446,18 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
     dynamic_length_compare = longitudinal_mode == 'Dynamische Längsverladung (Test)'
     if dynamic_length_compare:
         st.caption(
-            'Entwicklung: zwei Breitenbahnen und automatisch mehrere Stapel '
-            'hintereinander. Zunächst für gleichartige kurze Einheiten. '
-            'Andere Verladeverfahren bleiben unangetastet; wenn die '
-            'Sicherheitsprüfung keine gültige Anordnung findet, wird kein '
-            'altes Verfahren stillschweigend eingesetzt.'
+            'Testverfahren besonders für kurze, ähnliche Elemente. Bei längeren '
+            'oder gemischten Elementen kann die Verladung unvollständig oder '
+            'weniger kompakt ausfallen. Zum Vergleich die bewährte '
+            'zweispurige Hintereinander-Verladung prüfen. '
+            'Keine automatische Übernahme einer anderen Variante.'
         )
     if four_zone_compare:
         st.caption(
-            'Eigenständiger Vier-Zonen-Algorithmus (links/rechts und vorne/hinten). '
-            'Andere optionale Suchverfahren und deren Bewertung haben keinen Einfluss. '
-            'Wenn keine gültige Anordnung gefunden wird, wird kein Standard-Turm als '
-            'Vier-Zonen-Ergebnis ausgegeben.'
+            'Besonders für kurze Elemente: eigenständiger Vier-Zonen-Algorithmus '
+            '(links/rechts und vorne/hinten). Andere Suchverfahren und deren '
+            'Bewertung haben keinen Einfluss. Wird keine sichere Anordnung '
+            'gefunden, erfolgt kein stillschweigender Rückfall auf Standard.'
         )
     flexible_width_compare = st.checkbox(
         'Flexible Breitenbelegung zusätzlich prüfen',
