@@ -10831,6 +10831,40 @@ def _pdf_add_visible_spacer_rows(rows: pd.DataFrame, platform: pd.Series, view: 
 
     helpers = []
     required_cols = set(rows.columns)
+    # PDF only: do not paint two superimposed outlines when identical
+    # packing timbers are projected from separate Y lanes in side view
+    # (or separate X positions in the end view).
+    helper_types = {'Unterbau', 'Kantholz', 'Bundeinlage', 'Einlage', 'Lagenholz'}
+    existing_physical_helpers = rows.loc[
+        rows['Typ'].astype(str).isin(helper_types)
+    ].copy() if 'Typ' in rows else pd.DataFrame()
+    projection_keys = set()
+
+    def projected_key(x, y, z, lx, by, hz):
+        if view in ('side', 'side_left', 'side_right'):
+            return ('side', round(x, 1), round(z, 1),
+                    round(lx, 1), round(hz, 1))
+        if view in ('front', 'back'):
+            return ('end', round(y, 1), round(z, 1),
+                    round(by, 1), round(hz, 1))
+        return ('full', round(x, 1), round(y, 1), round(z, 1),
+                round(lx, 1), round(by, 1), round(hz, 1))
+
+    for _, physical in existing_physical_helpers.iterrows():
+        projection_keys.add(projected_key(
+            safe_number(physical.get('X_mm')), safe_number(physical.get('Y_mm')),
+            safe_number(physical.get('Z_mm')), safe_number(physical.get('Länge_mm')),
+            safe_number(physical.get('Breite_mm')), safe_number(physical.get('Höhe_mm')),
+        ))
+
+    def append_visible_helper(source, typ, label, x, y, z, lx, by, hz):
+        if lx <= 0 or by <= 0 or hz <= 0:
+            return
+        key = projected_key(x, y, z, lx, by, hz)
+        if key in projection_keys:
+            return
+        projection_keys.add(key)
+        helpers.append(helper_row(source, typ, label, x, y, z, lx, by, hz))
 
     def helper_row(source: Optional[pd.Series], typ: str, label: str, x: float, y: float, z: float, lx: float, by: float, hz: float) -> Dict[str, Any]:
         base = {col: '' for col in required_cols}
@@ -10857,16 +10891,50 @@ def _pdf_add_visible_spacer_rows(rows: pd.DataFrame, platform: pd.Series, view: 
         })
         return base
 
-    # V118: Kantholz erste Lage weiterhin längs als einfache Unterlage anzeigen,
-    # aber nur über die physische Pritschenlänge. Im Überhang vorne/hinten darf
-    # das Kantholz weder optisch noch fachlich als durchgehendes Auflager wirken.
-    if base_height > 0:
+    # Nur Zeichnung: das Kantholz darf nicht als massive, die gesamte
+    # Pritschenbreite bedeckende Platte erscheinen. Die Positionierung
+    # ist schematisch (genaue Auflager sind nur explizit gespeicherte
+    # Unterbau-Zeilen). Längs wird im Seitenriss eine Kontur gezeichnet;
+    # in der Front/Rückansicht pro belegter Breitenbahn ein schmaler Balken.
+    # Niemals ein zusätzliches Kantholz auf bereits vorhandene reale
+    # Unterbau-/Kantholz-Geometrie legen.
+    physical_base_present = (
+        not existing_physical_helpers.empty
+        and (
+            pd.to_numeric(existing_physical_helpers['Z_mm'], errors='coerce')
+            .fillna(0.0).lt(base_height - .1)
+        ).any()
+    )
+    if base_height > 0 and not physical_base_present:
         base_len = safe_number(platform.get('Länge_mm'), 0.0)
         over_back = safe_number(platform.get('Überhang_hinten_mm'), 0.0)
-        min_y = safe_number(rows['Y_mm'].min(), 0.0)
-        max_y = safe_number((rows['Y_mm'] + rows['Breite_mm']).max(), min_y)
-        if base_len > 0 and max_y > min_y:
-            helpers.append(helper_row(None, 'Kantholz', _fmt_bsd_mm_label('Kantholz', base_height), over_back, min_y, 0.0, base_len, max(0.0, max_y - min_y), base_height))
+        load_rows = rows.loc[~rows['Typ'].astype(str).isin(helper_types)].copy()
+        load_rows = load_rows.loc[
+            pd.to_numeric(load_rows['Z_mm'], errors='coerce').fillna(0.0)
+            .le(base_height + .1)
+        ]
+        if base_len > 0 and not load_rows.empty:
+            occupied = sorted(
+                (safe_number(r.get('Y_mm')),
+                 safe_number(r.get('Y_mm')) + safe_number(r.get('Breite_mm')))
+                for _, r in load_rows.iterrows()
+                if safe_number(r.get('Breite_mm')) > 0
+            )
+            lanes = []
+            for lo, hi in occupied:
+                if lanes and lo < lanes[-1][1] - .1:
+                    lanes[-1] = (min(lo, lanes[-1][0]), max(hi, lanes[-1][1]))
+                else:
+                    lanes.append((lo, hi))
+            strip_width = min(120., max(20., base_height))
+            for lo, hi in lanes:
+                centre = (lo + hi) / 2.
+                y = max(lo, min(hi-strip_width, centre-strip_width/2.))
+                append_visible_helper(
+                    None, 'Kantholz', 'Kantholz schematisch',
+                    over_back, y, 0., base_len, min(strip_width, hi-lo),
+                    base_height,
+                )
 
     # Zwischenlagen: vor allem Bundeinlage/Lagenholz zwischen separaten Bundlagen.
     # Die Positionen entsprechen den Z-Sprüngen im Ladeplan BSD.
@@ -10901,7 +10969,12 @@ def _pdf_add_visible_spacer_rows(rows: pd.DataFrame, platform: pd.Series, view: 
         if key in existing:
             continue
         existing.add(key)
-        helpers.append(helper_row(r, spacer_type, spacer_label, safe_number(r.get('X_mm')), safe_number(r.get('Y_mm')), z_spacer, safe_number(r.get('Länge_mm')), safe_number(r.get('Breite_mm')), spacer_h))
+        append_visible_helper(
+            r, spacer_type, spacer_label,
+            safe_number(r.get('X_mm')), safe_number(r.get('Y_mm')),
+            z_spacer, safe_number(r.get('Länge_mm')),
+            safe_number(r.get('Breite_mm')), spacer_h,
+        )
 
     if not helpers:
         return rows
@@ -15425,6 +15498,7 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
             'Hintereinander – zweispurige Verladung (Vergleich)',
             'Links/Rechts + Vorne/Hinten (Test)',
             'Dynamische Längsverladung (Test)',
+            'Kombiniert – dynamisch unten, kompakt oben (Test)',
         ],
         # Die Beschriftung betrifft nur die Anzeige. Der interne Wert
         # bleibt unverändert, damit die Verladeverfahren und ihre
@@ -15443,8 +15517,19 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
     try_length_first_compare = longitudinal_mode == 'Hintereinander – breite/mittige Elemente (Vergleich)'
     flexible_lane_compare = longitudinal_mode == 'Hintereinander – zweispurige Verladung (Vergleich)'
     four_zone_compare = longitudinal_mode == 'Links/Rechts + Vorne/Hinten (Test)'
-    dynamic_length_compare = longitudinal_mode == 'Dynamische Längsverladung (Test)'
-    if dynamic_length_compare:
+    hybrid_compare = longitudinal_mode == 'Kombiniert – dynamisch unten, kompakt oben (Test)'
+    dynamic_length_compare = (
+        longitudinal_mode == 'Dynamische Längsverladung (Test)' or hybrid_compare
+    )
+    if hybrid_compare:
+        st.caption(
+            'Kombinierte Entwicklung: die geprüfte dynamische Grundbelegung '
+            'bleibt bestehen. Nur obere Bauteile werden für eine geringere '
+            'Ladehöhe neu angeordnet, sofern Auflage, Kollision, Schwerpunkt '
+            'und Reihenfolge gültig bleiben. Ohne sichere Verbesserung wird '
+            'der unveränderte dynamische Plan verwendet.'
+        )
+    elif dynamic_length_compare:
         st.caption(
             'Testverfahren besonders für kurze, ähnliche Elemente. Bei längeren '
             'oder gemischten Elementen kann die Verladung unvollständig oder '
@@ -15720,6 +15805,7 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
             'flexible_lane_compare': bool(flexible_lane_compare),
             'four_zone_compare': bool(four_zone_compare),
             'dynamic_length_compare': bool(dynamic_length_compare),
+            'hybrid_compare': bool(hybrid_compare),
             'longitudinal_mode': str(longitudinal_mode),
             'flexible_width_compare': bool(flexible_width_compare),
             'prefer_side_balance': bool(prefer_side_balance),
@@ -15852,9 +15938,40 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
 
             # V131: rein optionaler Vergleich. Die Standardberechnung und deren
             # Reihenfolge bleiben die unveränderte Ausgangsbasis.
+            # Kombiniert ist eine eigenständige Entwicklungsoption. Die
+            # Grundverladung wird mit exakt derselben dynamischen Planung
+            # wie zuvor berechnet. Eine nachgelagerte, einmalige obere
+            # Verdichtung darf den geprüften Ausgangsplan nie verschlechtern.
+            hybrid_report = []
+            if hybrid_compare and not platforms_used_df.empty and not placements_df.empty:
+                from loading_hybrid_compact import compact_upper_over_dynamic
+                compacted, compact_summary, hybrid_report = compact_upper_over_dynamic(
+                    placements_df, platforms_used_df, plan_units_df,
+                    geometry=find_geometry_conflicts,
+                    support_chain=_pinned_manual_support_chain_issues,
+                    physical=_pinned_manual_physical_conflicts,
+                    recompute_summary=recompute_summary_from_placements,
+                    min_support_ratio=max(.65, float(min_support_width_percent)/100.),
+                )
+                if hybrid_report:
+                    placements_df, summary_df = compacted, compact_summary
             diagnostic_runs = {'standard': placements_df.attrs.get('loading_diagnostics')}
             comparison_text = ''
-            if dynamic_length_compare:
+            if hybrid_compare:
+                if hybrid_report:
+                    line = hybrid_report[0]
+                    comparison_text = (
+                        'Kombinierte Verladung: dynamische Grundbelegung beibehalten; '
+                        f'obere Lage {line["Vorher mm"]:.0f} auf '
+                        f'{line["Nachher mm"]:.0f} mm verdichtet. '
+                        'Alle Sicherheits- und Reihenfolgeprüfungen bestanden.'
+                    )
+                else:
+                    comparison_text = (
+                        'Kombinierte Verladung: keine sichere Höhenverbesserung '
+                        'gefunden. Unveränderter dynamischer Plan beibehalten.'
+                    )
+            elif dynamic_length_compare:
                 has_placed = (
                     placements_df is not None and not placements_df.empty
                     and placements_df['Pritsche'].astype(str).ne('NICHT VERLADEN').any()
@@ -16232,6 +16349,7 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
                 ),
                 'signature': automatic_input_signature,
                 'longitudinal_mode': str(longitudinal_mode),
+                'hybrid_report': hybrid_report,
                 'dynamic_rejections': (
                     placements_df.attrs.get('dynamic_rejections', [])
                     if dynamic_length_compare else []
@@ -16275,6 +16393,9 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
         comparison_text_display = str(st.session_state.get('automatic_loading_plan_v84', {}).get('comparison_text', ''))
         if comparison_text_display:
             st.info(comparison_text_display)
+        hybrid_rows = st.session_state.get('automatic_loading_plan_v84', {}).get('hybrid_report', [])
+        if hybrid_compare and hybrid_rows:
+            st.dataframe(pd.DataFrame(hybrid_rows), hide_index=True, use_container_width=True)
         dynamic_diagnose = st.session_state.get('automatic_loading_plan_v84', {}).get('dynamic_rejections', [])
         if dynamic_length_compare and dynamic_diagnose:
             with st.expander('Dynamische Längsverladung – Ablehnungsgründe je Pritsche', expanded=True):
