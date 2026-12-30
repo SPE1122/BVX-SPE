@@ -8505,6 +8505,29 @@ def create_variant_a_loading_plan(
     platforms_used_df = pd.concat(all_platforms, ignore_index=True) if all_platforms else pd.DataFrame()
     plan_units_df = pd.concat(all_units, ignore_index=True) if all_units else pd.DataFrame()
 
+    # Dynamische Längsverladung: nach der vollständigen Fuhren-/Blockplanung
+    # die kurzen oberen Elemente über gemessene freie Auflageflächen verteilen.
+    # Einmalig pro gültigem Gesamtergebnis; keine teure Wiederholung in
+    # der maximalen Blocksuche. Die langen Elemente und Grundlagen bleiben fest.
+    dynamic_layered_report = []
+    if (dynamic_length_compare and not placements_df.empty
+            and not platforms_used_df.empty and not plan_units_df.empty):
+        from loading_dynamic_upper import distribute_short_parts_on_lower_surfaces
+        compacted, compact_summary, dynamic_layered_report = (
+            distribute_short_parts_on_lower_surfaces(
+                placements_df, platforms_used_df, plan_units_df,
+                geometry=find_geometry_conflicts,
+                support_chain=_pinned_manual_support_chain_issues,
+                physical=_pinned_manual_physical_conflicts,
+                recompute_summary=recompute_summary_from_placements,
+                min_support_ratio=max(.65, float(min_support_width_ratio)),
+            )
+        )
+        if dynamic_layered_report:
+            placements_df, summary_df = compacted, compact_summary
+    if dynamic_length_compare:
+        placements_df.attrs['dynamic_layered_report'] = dynamic_layered_report
+
     if center_geometric and not (four_zone_compare or dynamic_length_compare) and not placements_df.empty and not platforms_used_df.empty:
         # V124: Hauptverladung nutzt die gemeinsame Nachlogik. Dieselbe Funktion
         # wird auch für „Welche Fuhre / Pritsche neu rechnen?“ verwendet.
@@ -15531,11 +15554,13 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
         )
     elif dynamic_length_compare:
         st.caption(
-            'Testverfahren besonders für kurze, ähnliche Elemente. Bei längeren '
-            'oder gemischten Elementen kann die Verladung unvollständig oder '
-            'weniger kompakt ausfallen. Zum Vergleich die bewährte '
-            'zweispurige Hintereinander-Verladung prüfen. '
-            'Keine automatische Übernahme einer anderen Variante.'
+            'Besonders für kurze Elemente: unten sichere dynamische Grundbelegung, '
+            'oben freie tragfähige Flächen bevorzugt nebeneinander und '
+            'hintereinander nutzen statt hohe Türme zu bilden. '
+            'Jede Verschiebung wird vollständig auf Auflage, Kollision, '
+            'Schwerpunkt und Entnahmereihenfolge geprüft. '
+            'Falls keine sichere Verdichtung möglich ist, bleibt der '
+            'gültige dynamische Ladeplan unverändert.'
         )
     if four_zone_compare:
         st.caption(
@@ -15955,6 +15980,9 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
                 )
                 if hybrid_report:
                     placements_df, summary_df = compacted, compact_summary
+            dynamic_layered_report = list(
+                placements_df.attrs.get('dynamic_layered_report', [])
+            ) if dynamic_length_compare else []
             diagnostic_runs = {'standard': placements_df.attrs.get('loading_diagnostics')}
             comparison_text = ''
             if hybrid_compare:
@@ -15977,12 +16005,22 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
                     and placements_df['Pritsche'].astype(str).ne('NICHT VERLADEN').any()
                 )
                 comparison_text = (
-                    'Dynamische Längsverladung eigenständig berechnet; '
-                    'kein Standardvergleich.'
-                    if has_placed else
-                    'Dynamische Längsverladung: keine gültige Anordnung '
-                    'gefunden. Bitte die freigegebenen Pritschen und '
-                    'die Diagnose Längsverladung prüfen.'
+                    'Dynamische Längsverladung berechnet und obere Kurzbauteile '
+                    'auf freien Auflageflächen verteilt. '
+                    + ', '.join(
+                        f'{d["Pritsche"]}: {d["Höhe vorher mm"]:.0f} auf '
+                        f'{d["Höhe nachher mm"]:.0f} mm, '
+                        f'{d["Neu verteilte kurze Elemente"]} Elemente'
+                        for d in dynamic_layered_report
+                    )
+                    if has_placed and dynamic_layered_report else (
+                        'Dynamische Längsverladung eigenständig berechnet; '
+                        'keine sicherere/flachere obere Flächenbelegung gefunden.'
+                        if has_placed else
+                        'Dynamische Längsverladung: keine gültige Anordnung '
+                        'gefunden. Bitte die freigegebenen Pritschen und '
+                        'die Diagnose Längsverladung prüfen.'
+                    )
                 )
             if four_zone_compare:
                 # Eigenständiger Modus: nicht gegen die Standard-Verladung
@@ -16350,6 +16388,7 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
                 'signature': automatic_input_signature,
                 'longitudinal_mode': str(longitudinal_mode),
                 'hybrid_report': hybrid_report,
+                'dynamic_layered_report': dynamic_layered_report,
                 'dynamic_rejections': (
                     placements_df.attrs.get('dynamic_rejections', [])
                     if dynamic_length_compare else []
@@ -16393,6 +16432,10 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
         comparison_text_display = str(st.session_state.get('automatic_loading_plan_v84', {}).get('comparison_text', ''))
         if comparison_text_display:
             st.info(comparison_text_display)
+        layered_rows = st.session_state.get('automatic_loading_plan_v84', {}).get('dynamic_layered_report', [])
+        if dynamic_length_compare and layered_rows:
+            st.caption('Lagenweise Optimierung der kurzen oberen Elemente:')
+            st.dataframe(pd.DataFrame(layered_rows), hide_index=True, use_container_width=True)
         hybrid_rows = st.session_state.get('automatic_loading_plan_v84', {}).get('hybrid_report', [])
         if hybrid_compare and hybrid_rows:
             st.dataframe(pd.DataFrame(hybrid_rows), hide_index=True, use_container_width=True)
