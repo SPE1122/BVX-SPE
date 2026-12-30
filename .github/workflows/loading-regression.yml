@@ -74,7 +74,7 @@ jobs:
           old=json.loads(Path('../baseline-educa.json').read_text())
           new=json.loads(Path('../candidate-educa.json').read_text())
           for mode, result in new['results'].items():
-              prior=old['results'][mode]
+              prior=old['results']['standard' if mode == 'four_zone' else mode]
               print(mode, 'Alt:', prior, 'Neu:', result)
               assert result['physical_collisions'] == 0, 'Physische Kollision im Educa Auftrag'
               assert result['geometry_conflicts'] == 0, 'Bauteilkollision im Educa Auftrag'
@@ -82,6 +82,10 @@ jobs:
               assert result['fuhren'] <= prior['fuhren'], 'Mehr Fuhren im Educa Auftrag'
               assert result['pritschen'] <= prior['pritschen'], 'Mehr Pritschen im Educa Auftrag'
               assert result['unloaded_units'] <= prior['unloaded_units'], 'Mehr ungeladene Teile im Educa Auftrag'
+              if mode == 'four_zone':
+                  assert result['front_rear_pair_sides'] == 2, 'Vier-Zonen-Plan nutzt nicht beide Seiten hinten/vorne'
+                  assert result['max_load_height_mm'] < prior['max_load_height_mm'], 'Vier-Zonen-Plan senkt die Ladehoehe nicht'
+                  assert result['placed_units'] == prior['placed_units'], 'Bauteile fehlen im Vier-Zonen-Plan'
           PY
       - name: Testberichte hochladen
         if: always()
