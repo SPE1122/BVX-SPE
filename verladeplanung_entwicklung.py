@@ -610,7 +610,16 @@ def read_parts_excel_to_dataframe(uploaded_excel, density_kg_m3: float = 500.0) 
         df['Index'] = range(1, len(df) + 1)
 
     for col in ['Länge_mm', 'Breite_mm', 'Höhe_mm', 'Volumen_m3', 'Gewicht_kg']:
-        df[col] = pd.to_numeric(df[col].astype(str).str.replace(',', '.', regex=False), errors='coerce').fillna(0.0)
+        # Pandas 3 / Python 3.14 rejects writing calculated fractional
+        # volumes into an int64 column (even if its values are currently 0).
+        # Import all measured quantities as real float columns *before*
+        # filling missing volume and weight, preserving Excel decimals.
+        df[col] = (
+            pd.to_numeric(
+                df[col].astype(str).str.replace(',', '.', regex=False),
+                errors='coerce',
+            ).fillna(0.0).astype('float64')
+        )
     df['Stück'] = pd.to_numeric(df['Stück'].astype(str).str.replace(',', '.', regex=False), errors='coerce').fillna(1).round().astype(int).clip(lower=1)
 
     # V92: Produktionslisten haben Länge/Breite oft in Meter, Höhe aber in mm.
