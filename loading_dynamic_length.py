@@ -49,7 +49,11 @@ def calculate_dynamic_longitudinal(
     back = float(platform.get("Überhang_hinten_mm", 0))
     gap = max(0.0, float(gap_default))
     base_z = float(platform.get("Kantholz_erste_Lage_mm", base_default))
-    spacer = max(0.0, float(platform.get("Einlage_zwischen_Lagen_mm", layer_default)))
+    # Die gemeinsame Sicherheitsprüfung unterscheidet Bauteile und Bunde:
+    # zwischen Einzelbauteilen gilt die allgemeine Einlage, bei Bunden
+    # die Bund-Einlage. Eine fiktive 40-mm-Lücke ist kein Auflager.
+    general_spacer = max(0.0, float(platform.get("Einlage_allgemein_mm", 0.0)))
+    bundle_spacer = max(0.0, float(platform.get("Einlage_zwischen_Lagen_mm", layer_default)))
     if deck_length <= 0 or deck_width <= 0 or deck_height <= 0:
         return empty, empty, "Ungültige Pritsche"
 
@@ -101,7 +105,8 @@ def calculate_dynamic_longitudinal(
         x = round(xs[pos] + (max_length - length) / 2., 1)
         y = round(lane_positions[lane] + (max_width - width) / 2., 1)
         prev = previous.get((pos, lane))
-        z = base_z if prev is None else prev[0] + prev[1] + spacer
+        layer_insert = bundle_spacer if str(unit.get("Typ", "")) == "Bund" else general_spacer
+        z = base_z if prev is None else prev[0] + prev[1] + layer_insert
         z = round(z, 1)
         if z + height > deck_height + .01:
             return empty, empty, "Maximale Ladehöhe überschritten"
