@@ -7160,6 +7160,7 @@ def create_variant_a_loading_plan(
     avoid_unnecessary_overhang: bool = False,
     flexible_lane_compare: bool = False,
     four_zone_compare: bool = False,
+    dynamic_length_compare: bool = False,
     flexible_width_compare: bool = False,
     prefer_side_balance: bool = False,
 ) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
@@ -7791,6 +7792,44 @@ def create_variant_a_loading_plan(
         platform_df = pd.DataFrame([platform_row]).reset_index(drop=True)
         # Wichtig: logisch ist block_units_top oben -> unten. Physisch wird unten begonnen.
         physical_order = block_units_top.iloc[::-1].copy().reset_index(drop=True)
+        # Eigenständige Entwicklung: variable Anzahl Längsstapel auf zwei
+        # Breitenbahnen. Kein Eingriff in den gesicherten Vier-Zonen-Modus.
+        if dynamic_length_compare:
+            from loading_dynamic_length import calculate_dynamic_longitudinal
+            dynamic, dynamic_summary, dynamic_reason = calculate_dynamic_longitudinal(
+                physical_order, platform_row,
+                init_platform_state=init_platform_state,
+                can_place_stable=can_place_stable,
+                commit_place=commit_place,
+                find_geometry_conflicts=find_geometry_conflicts,
+                support_chain_issues=_pinned_manual_support_chain_issues,
+                physical_conflicts=_pinned_manual_physical_conflicts,
+                recompute_summary=recompute_summary_from_placements,
+                base_default=base_default,
+                layer_default=layer_default,
+                gap_default=gap_default,
+                min_support_ratio=compaction_planning_support_ratio,
+                prevent_wide_on_narrow=prevent_wide_on_narrow,
+                max_unsupported_length_mm=max_unsupported_length_mm,
+                max_unsupported_side_mm=max_unsupported_side_mm,
+                max_unsupported_length_percent=max_unsupported_length_percent,
+                max_unsupported_side_percent=max_unsupported_side_percent,
+            )
+            if dynamic.empty or not _loading_platform_geometry_safe(dynamic, platform_row):
+                return False, pd.DataFrame(), pd.DataFrame()
+            if sorted(_loaded_block_unit_ids(dynamic)) != sorted(
+                block_units_top['Einheit_ID'].astype(str).tolist()
+            ):
+                return False, pd.DataFrame(), pd.DataFrame()
+            dynamic['Ebene'] = dynamic['Ebene'].astype(str).apply(
+                lambda value: value if 'Dynamische Längsverladung' in value
+                else f'{value} / Dynamische Längsverladung'
+            )
+            dynamic.attrs['longitudinal_diagnostic'] = {
+                'Entscheidung': dynamic_reason
+            }
+            return True, dynamic, dynamic_summary
+
         # Separater Algorithmus: keine Standard-Verladung, keine flexible
         # Vergleichssuche, keine Bewertungsentscheidung und kein stiller
         # Rueckfall auf die alte Turmverladung.
@@ -8440,7 +8479,7 @@ def create_variant_a_loading_plan(
     platforms_used_df = pd.concat(all_platforms, ignore_index=True) if all_platforms else pd.DataFrame()
     plan_units_df = pd.concat(all_units, ignore_index=True) if all_units else pd.DataFrame()
 
-    if center_geometric and not four_zone_compare and not placements_df.empty and not platforms_used_df.empty:
+    if center_geometric and not (four_zone_compare or dynamic_length_compare) and not placements_df.empty and not platforms_used_df.empty:
         # V124: Hauptverladung nutzt die gemeinsame Nachlogik. Dieselbe Funktion
         # wird auch für „Welche Fuhre / Pritsche neu rechnen?“ verwendet.
         placements_df, summary_df = apply_main_loading_postprocess(
@@ -15357,6 +15396,7 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
             'Hintereinander – breite/mittige Elemente (Vergleich)',
             'Hintereinander – zweispurige Verladung (Vergleich)',
             'Links/Rechts + Vorne/Hinten (Test)',
+            'Dynamische Längsverladung (Test)',
         ],
         index=0,
         key='longitudinal_mode_v137',
@@ -15365,6 +15405,15 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
     try_length_first_compare = longitudinal_mode == 'Hintereinander – breite/mittige Elemente (Vergleich)'
     flexible_lane_compare = longitudinal_mode == 'Hintereinander – zweispurige Verladung (Vergleich)'
     four_zone_compare = longitudinal_mode == 'Links/Rechts + Vorne/Hinten (Test)'
+    dynamic_length_compare = longitudinal_mode == 'Dynamische Längsverladung (Test)'
+    if dynamic_length_compare:
+        st.caption(
+            'Entwicklung: zwei Breitenbahnen und automatisch mehrere Stapel '
+            'hintereinander. Zunächst für gleichartige kurze Einheiten. '
+            'Andere Verladeverfahren bleiben unangetastet; wenn die '
+            'Sicherheitsprüfung keine gültige Anordnung findet, wird kein '
+            'altes Verfahren stillschweigend eingesetzt.'
+        )
     if four_zone_compare:
         st.caption(
             'Eigenständiger Vier-Zonen-Algorithmus (links/rechts und vorne/hinten). '
@@ -15721,9 +15770,9 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
                 options_edit,
                 pritschen_edit,
                 standards=standards,
-                allow_beside=(True if four_zone_compare else allow_beside),
-                allow_stack=(True if four_zone_compare else allow_stack),
-                allow_rotation=(False if four_zone_compare else allow_rotation),
+                allow_beside=(True if (four_zone_compare or dynamic_length_compare) else allow_beside),
+                allow_stack=(True if (four_zone_compare or dynamic_length_compare) else allow_stack),
+                allow_rotation=(False if (four_zone_compare or dynamic_length_compare) else allow_rotation),
                 center_geometric=center_geometric,
                 max_fuhren=int(max_fuhren),
                 use_bundles=use_bundles,
@@ -15745,16 +15794,29 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
                 fill_remainder_next_group=bool(fill_remainder_next_group),
                 prefer_stable_option=bool(compact_transport_strategy),
                 four_zone_compare=bool(four_zone_compare),
-                enable_area_search=bool(enable_area_search and not four_zone_compare),
-                prefer_support_quality=True if four_zone_compare else bool(prefer_support_quality),
-                enable_multilayer_compaction=bool(enable_multilayer_compaction and not four_zone_compare),
-                avoid_unnecessary_overhang=bool(avoid_unnecessary_overhang and not four_zone_compare),
+                dynamic_length_compare=bool(dynamic_length_compare),
+                enable_area_search=bool(enable_area_search and not (four_zone_compare or dynamic_length_compare)),
+                prefer_support_quality=True if (four_zone_compare or dynamic_length_compare) else bool(prefer_support_quality),
+                enable_multilayer_compaction=bool(enable_multilayer_compaction and not (four_zone_compare or dynamic_length_compare)),
+                avoid_unnecessary_overhang=bool(avoid_unnecessary_overhang and not (four_zone_compare or dynamic_length_compare)),
             )
 
             # V131: rein optionaler Vergleich. Die Standardberechnung und deren
             # Reihenfolge bleiben die unveränderte Ausgangsbasis.
             diagnostic_runs = {'standard': placements_df.attrs.get('loading_diagnostics')}
             comparison_text = ''
+            if dynamic_length_compare:
+                has_placed = (
+                    placements_df is not None and not placements_df.empty
+                    and placements_df['Pritsche'].astype(str).ne('NICHT VERLADEN').any()
+                )
+                comparison_text = (
+                    'Dynamische Längsverladung eigenständig berechnet; '
+                    'kein Standardvergleich.'
+                    if has_placed else
+                    'Dynamische Längsverladung: keine gültige Anordnung '
+                    'für alle ausgewählten Bauteile gefunden.'
+                )
             if four_zone_compare:
                 # Eigenständiger Modus: nicht gegen die Standard-Verladung
                 # verlieren, nur weil deren Bewertungsfunktion anders gewichtet.
@@ -15766,7 +15828,7 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
                     'Vier-Zonen-Modus: keine nach allen Sicherheits- und Reihenfolgeprüfungen '
                     'gültige Anordnung. Keine Standard-Verladung als Ersatz übernommen.'
                 )
-            if bool(try_length_first_compare or flexible_lane_compare or flexible_width_compare or prefer_side_balance) and not four_zone_compare:
+            if bool(try_length_first_compare or flexible_lane_compare or flexible_width_compare or prefer_side_balance) and not (four_zone_compare or dynamic_length_compare):
                 standard_fuhren = len(fuhren_log_df) if fuhren_log_df is not None else 0
                 # Eine Fuhre mit mehreren Pritschen braucht bei aktivierter
                 # Seitenbalance ebenfalls den Variantenvergleich.
