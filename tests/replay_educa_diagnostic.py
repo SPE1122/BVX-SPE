@@ -93,6 +93,13 @@ def report():
                 seed_trace.append({"stage": event, **details})
             return original_trace(event, **details)
         seed_module.trace_event = collect_seed_trace
+        import verlade_varianten_flex as flex_module
+        flex_trace_original = flex_module.trace_event
+        def collect_flex_trace(event, **details):
+            if event.startswith("Vier_Zonen_Kurzbasis"):
+                seed_trace.append({"stage": event, **details})
+            return flex_trace_original(event, **details)
+        flex_module.trace_event = collect_flex_trace
     for mode in ("standard", "alternative"):
         args = dict(common)
         args.update(
