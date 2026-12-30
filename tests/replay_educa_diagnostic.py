@@ -100,9 +100,10 @@ def report():
                 seed_trace.append({"stage": event, **details})
             return flex_trace_original(event, **details)
         flex_module.trace_event = collect_flex_trace
-    for mode in ("standard", "alternative"):
+    for mode in ("standard", "alternative", "four_zone"):
         args = dict(common)
         args.update(
+            four_zone_compare=(mode == "four_zone"),
             flexible_lane_compare=bool(settings["flexible_lane_compare"] if mode == "alternative" else False),
             flexible_width_compare=bool(settings["flexible_width_compare"] if mode == "alternative" else False),
             prefer_side_balance=bool(settings["prefer_side_balance"] if mode == "alternative" else False),
