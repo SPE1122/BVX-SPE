@@ -7214,6 +7214,9 @@ def create_variant_a_loading_plan(
         remaining_parts = pd.concat(grouped_frames, ignore_index=True) if grouped_frames else remaining_parts
 
     all_placements: List[pd.DataFrame] = []
+    # Nur Entwicklungsmodus: nachvollziehbare Ablehnungen der Blocksuche.
+    # Diagnosen beeinflussen keine Platzierungsentscheidung.
+    dynamic_rejections: List[Dict[str, Any]] = []
     all_summary: List[pd.DataFrame] = []
     all_platforms: List[pd.DataFrame] = []
     all_units: List[pd.DataFrame] = []
@@ -7815,11 +7818,25 @@ def create_variant_a_loading_plan(
                 max_unsupported_length_percent=max_unsupported_length_percent,
                 max_unsupported_side_percent=max_unsupported_side_percent,
             )
-            if dynamic.empty or not _loading_platform_geometry_safe(dynamic, platform_row):
-                return False, pd.DataFrame(), pd.DataFrame()
-            if sorted(_loaded_block_unit_ids(dynamic)) != sorted(
+            reason = ''
+            if dynamic.empty:
+                reason = str(dynamic_reason)
+            elif not _loading_platform_geometry_safe(dynamic, platform_row):
+                reason = 'Sicherheits-Nachprüfung: Auflage/Geometrie/Kollision'
+            elif sorted(_loaded_block_unit_ids(dynamic)) != sorted(
                 block_units_top['Einheit_ID'].astype(str).tolist()
             ):
+                reason = 'Block enthält nicht alle Verladeeinheiten'
+            if reason:
+                # Für den Diagnose-Export genügen die letzten Fehlversuche je
+                # Pritsche; niemals ungeprüft als Erfolg übernehmen.
+                if len(dynamic_rejections) < 500:
+                    dynamic_rejections.append({
+                        'Fuhrenoption': str(platform_row.get('Fuhrenoption', '')),
+                        'Pritsche': str(platform_row.get('Pritschenname', platform_row.get('Pritsche', ''))),
+                        'Bauteile im Versuch': int(len(block_units_top)),
+                        'Ablehnungsgrund': reason,
+                    })
                 return False, pd.DataFrame(), pd.DataFrame()
             dynamic['Ebene'] = dynamic['Ebene'].astype(str).apply(
                 lambda value: value if 'Dynamische Längsverladung' in value
@@ -8492,6 +8509,8 @@ def create_variant_a_loading_plan(
             area_prefer_support_quality=prefer_support_quality,
         )
 
+    if dynamic_length_compare:
+        placements_df.attrs['dynamic_rejections'] = dynamic_rejections
     fuhren_log_df = pd.DataFrame(fuhren_log)
     return placements_df, summary_df, platforms_used_df, fuhren_log_df, plan_units_df
 
@@ -16194,6 +16213,10 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
                 ),
                 'signature': automatic_input_signature,
                 'longitudinal_mode': str(longitudinal_mode),
+                'dynamic_rejections': (
+                    placements_df.attrs.get('dynamic_rejections', [])
+                    if dynamic_length_compare else []
+                ),
                 'placements': placements_df,
                 'summary': summary_df,
                 'platforms': platforms_used_df,
@@ -16233,6 +16256,19 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
         comparison_text_display = str(st.session_state.get('automatic_loading_plan_v84', {}).get('comparison_text', ''))
         if comparison_text_display:
             st.info(comparison_text_display)
+        dynamic_diagnose = st.session_state.get('automatic_loading_plan_v84', {}).get('dynamic_rejections', [])
+        if dynamic_length_compare and dynamic_diagnose:
+            with st.expander('Dynamische Längsverladung – Ablehnungsgründe je Pritsche', expanded=True):
+                st.caption('Nur verworfene Kandidaten aus der Blocksuche. '
+                           'Die aktuell berechnete Verladung wird dadurch nicht verändert.')
+                reasons_df = pd.DataFrame(dynamic_diagnose)
+                st.dataframe(
+                    reasons_df.sort_values(
+                        ['Fuhrenoption', 'Pritsche', 'Bauteile im Versuch'],
+                        ascending=[True, True, False]
+                    ).head(120),
+                    use_container_width=True, hide_index=True,
+                )
         report = st.session_state.get('automatic_loading_plan_v84', {}).get('longitudinal_diagnostic_report')
         if isinstance(report, pd.DataFrame) and not report.empty:
             with st.expander('Diagnose Längsverladung – warum wurde eine Stapelvariante verworfen?', expanded=False):
