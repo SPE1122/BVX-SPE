@@ -19,6 +19,7 @@ class IndependentFourZoneTests(unittest.TestCase):
         units = pd.DataFrame([
             {
                 "Einheit_ID": f"U{i:02d}",
+                "Bauteile": f"U{i:02d}",
                 "Typ": "Bauteil", "Anzahl_Bauteile": 1,
                 "Länge_mm": 3611.0 if i < 14 else 4480.0,
                 "Breite_mm": 1230.0, "Höhe_mm": 180.0,
