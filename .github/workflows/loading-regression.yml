@@ -36,7 +36,7 @@ jobs:
       - name: Python-Dateien kompilieren
         run: |
           python -m py_compile candidate/bvx_auswertung_streamlit.py candidate/verlade_varianten_flex.py candidate/tests/loading_regression.py
-          python -m py_compile candidate/verladeplanung_entwicklung.py candidate/loading_dynamic_length.py candidate/loading_hybrid_compact.py
+          python -m py_compile candidate/verladeplanung_entwicklung.py candidate/loading_dynamic_length.py candidate/loading_hybrid_compact.py candidate/loading_dynamic_upper.py
           python -m py_compile baseline/bvx_auswertung_streamlit.py baseline/verlade_varianten_flex.py baseline/tests/loading_regression.py
       - name: Regressionstest-Einheitstests
         working-directory: candidate
@@ -53,6 +53,7 @@ jobs:
           python -m unittest discover -s tests -p 'test_four_zone_independent.py' -v
           python -m unittest discover -s tests -p 'test_dynamic_length_development.py' -v
           python -m unittest discover -s tests -p 'test_hybrid_compact_development.py' -v
+          python -m unittest discover -s tests -p 'test_dynamic_layerwise_36.py' -v
           python -m unittest discover -s tests -p 'test_development_excel_numeric_types.py' -v
           python -m unittest discover -s tests -p 'test_dynamic_mode_signature.py' -v
           python -m unittest discover -s tests -p 'test_dynamic_actual_diagnostic.py' -v

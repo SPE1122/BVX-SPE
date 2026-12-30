@@ -4,6 +4,7 @@ Hybrid must keep the dynamic bottom geometry, compact the upper level,
 preserve all parts and pass the existing safety/retrieval-order checks.
 """
 import unittest
+from unittest.mock import patch
 
 import pandas as pd
 import verladeplanung_entwicklung as app
@@ -64,8 +65,16 @@ def reference_case():
 class HybridCompactionTests(unittest.TestCase):
     def test_dynamic_base_compact_top_36_short_mixed_parts(self):
         parts, options, platforms, standards = reference_case()
-        base, _, decks, trips, units = app.create_variant_a_loading_plan(
-            parts, options, platforms, standards,
+        # Test the historical one-item hybrid against the original dynamic
+        # output. The new main dynamic mode now distributes upper levels
+        # itself; without isolation the old helper correctly finds nothing
+        # left to improve, making this legacy comparison meaningless.
+        with patch(
+            "loading_dynamic_upper.distribute_short_parts_on_lower_surfaces",
+            side_effect=lambda p, d, u, **kw: (p, pd.DataFrame(), []),
+        ):
+            base, _, decks, trips, units = app.create_variant_a_loading_plan(
+                parts, options, platforms, standards,
             allow_beside=True, allow_stack=True, allow_rotation=False,
             center_geometric=True, max_fuhren=50,
             use_bundles=False, max_bundle_weight=2500.,
@@ -81,7 +90,7 @@ class HybridCompactionTests(unittest.TestCase):
             enable_area_search=False, prefer_support_quality=True,
             enable_multilayer_compaction=False,
             avoid_unnecessary_overhang=False,
-        )
+            )
         real = base[base.Typ.eq("Bauteil")].copy()
         self.assertEqual(len(real), 36, "Dynamic reference load must be complete")
         before = float((real.Z_mm+real["Höhe_mm"]).max())
