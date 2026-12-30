@@ -62,6 +62,210 @@ def _positions_on_surface(part, supporting, others, deck_width, deck_end):
             yield x, y
 
 
+def _short_on_short_links(rows, short_limit):
+    """Count actual vertically touching short-short overlaps (tower links)."""
+    short = [r for r in rows if float(r["Länge_mm"]) <= short_limit + .1]
+    links = 0
+    for above in short:
+        for below in short:
+            if above["Einheit_ID"] == below["Einheit_ID"]:
+                continue
+            if abs(float(below["Z_mm"])+float(below["Höhe_mm"])
+                   -float(above["Z_mm"])) > .2:
+                continue
+            ax0, ax1 = float(above["X_mm"]),float(above["X_mm"])+float(above["Länge_mm"])
+            bx0, bx1 = float(below["X_mm"]),float(below["X_mm"])+float(below["Länge_mm"])
+            ay0, ay1 = float(above["Y_mm"]),float(above["Y_mm"])+float(above["Breite_mm"])
+            by0, by1 = float(below["Y_mm"]),float(below["Y_mm"])+float(below["Breite_mm"])
+            if min(ax1,bx1)-max(ax0,bx0)>1. and min(ay1,by1)-max(ay0,by0)>1.:
+                links += 1
+    return links
+
+
+def _order_pair_ok(proposed, others, ranks):
+    """Fast exact pairwise form of the shared mandatory retrieval-order rule."""
+    pid = str(proposed["Einheit_ID"])
+    pr = ranks.get(pid)
+    if pr is None:
+        return False
+    pz = float(proposed["Z_mm"])
+    ptop = pz+float(proposed["Höhe_mm"])
+    px,py = float(proposed["X_mm"]),float(proposed["Y_mm"])
+    pl,pw = float(proposed["Länge_mm"]),float(proposed["Breite_mm"])
+    for other in others:
+        if (min(px+pl,float(other["X_mm"])+float(other["Länge_mm"]))-max(px,float(other["X_mm"])) <=1.
+            or min(py+pw,float(other["Y_mm"])+float(other["Breite_mm"]))-max(py,float(other["Y_mm"])) <=1.):
+            continue
+        orank = ranks.get(str(other["Einheit_ID"]))
+        if orank is None:
+            return False
+        oz = float(other["Z_mm"])
+        otop = oz+float(other["Höhe_mm"])
+        if otop <= pz + .1 and orank > pr:
+            return False
+        if ptop <= oz + .1 and pr > orank:
+            return False
+    return True
+
+
+def _rebuild_upper_layer(rows, deck, ranks, *, geometry, support_chain,
+                         physical, min_ratio, max_attempts=240):
+    """Rebuild ALL movable short upper pieces in bottom-to-top load order.
+
+    This is a single transaction, not a series of locally accepted edits:
+    original short towers are removed, each part is repacked on existing
+    long supports / a partly built broad layer, and then the entire new
+    plan must pass all original independent safety checks.
+    """
+    if not rows or len(rows)<4 or any(str(r["Typ"]) != "Bauteil" for r in rows):
+        return rows, 0
+    if float(deck.get("Einlage_allgemein_mm",0.) or 0.)>.01:
+        return rows, 0
+    base_z = float(deck.get("Kantholz_erste_Lage_mm",0.) or 0.)
+    min_length = min(float(r["Länge_mm"]) for r in rows)
+    max_length = max(float(r["Länge_mm"]) for r in rows)
+    if max_length <= 1.4*min_length:
+        return rows, 0
+    short_limit=1.7*min_length
+    low_cutoff=base_z+2.*min(float(r["Höhe_mm"]) for r in rows)
+    mobile_ids={
+        str(r["Einheit_ID"]) for r in rows
+        if float(r["Länge_mm"])<=short_limit+.01
+        and float(r["Z_mm"])>low_cutoff+.1
+    }
+    if len(mobile_ids)<3:
+        return rows, 0
+    # Do not move a short load that directly carries a long/fixed load.
+    while True:
+        fixed=[r for r in rows if str(r["Einheit_ID"]) not in mobile_ids]
+        remove=set()
+        for unit in rows:
+            uid=str(unit["Einheit_ID"])
+            if uid not in mobile_ids:
+                continue
+            utop=float(unit["Z_mm"])+float(unit["Höhe_mm"])
+            for fixed_part in fixed:
+                if abs(utop-float(fixed_part["Z_mm"])) >.2:
+                    continue
+                ax,ay=float(unit["X_mm"]),float(unit["Y_mm"])
+                bx,by=float(fixed_part["X_mm"]),float(fixed_part["Y_mm"])
+                if (min(ax+float(unit["Länge_mm"]),bx+float(fixed_part["Länge_mm"]))-max(ax,bx)>1.
+                    and min(ay+float(unit["Breite_mm"]),by+float(fixed_part["Breite_mm"]))-max(ay,by)>1.):
+                    remove.add(uid)
+                    break
+        if not remove:
+            break
+        mobile_ids-=remove
+    if len(mobile_ids)<3:
+        return rows, 0
+    original=[dict(r) for r in rows]
+    fixed=[dict(r) for r in original if str(r["Einheit_ID"]) not in mobile_ids]
+    mobile=sorted(
+        (dict(r) for r in original if str(r["Einheit_ID"]) in mobile_ids),
+        key=lambda r:(ranks[str(r["Einheit_ID"])],-float(r["Länge_mm"])),
+    )
+    deck_width=float(deck["Breite_mm"])
+    deck_end=(float(deck["Länge_mm"])
+              +float(deck.get("Überhang_hinten_mm",0.) or 0.)
+              +float(deck.get("Überhang_vorne_mm",0.) or 0.))
+    before_height=max(float(r["Z_mm"])+float(r["Höhe_mm"]) for r in original)
+    before_links=_short_on_short_links(original,short_limit)
+    initial_min=min(_support_ratio(original,r,deck,base_z) for r in original)
+    required=max(.65,float(min_ratio),initial_min)
+    original_cog=_cog_deviation(original,deck)
+    frame=pd.DataFrame([deck])
+    best_full=None
+
+    # Deterministic independent directions avoid local one-sided towers.
+    for strategy in ("spread","spread_right","low","balanced"):
+        placed=[dict(r) for r in fixed]
+        successful=True
+        for part in mobile:
+            length=float(part["Länge_mm"])
+            width=float(part["Breite_mm"])
+            h=float(part["Höhe_mm"])
+            choices=[]
+            inspected=set()
+            tries=0
+            candidate_surfaces=sorted(
+                placed,
+                key=lambda r:(
+                    0 if float(r["Länge_mm"])>short_limit else 1,
+                    float(r["Z_mm"])+float(r["Höhe_mm"]),
+                    -float(r["Länge_mm"])*float(r["Breite_mm"]),
+                ),
+            )
+            for supporter in candidate_surfaces:
+                z=round(float(supporter["Z_mm"])+float(supporter["Höhe_mm"]),1)
+                if z+h>before_height+.1:
+                    continue
+                for x,y in _positions_on_surface(
+                    part,supporter,placed,deck_width,deck_end
+                ):
+                    key=(x,y,z)
+                    if key in inspected:
+                        continue
+                    inspected.add(key)
+                    tries+=1
+                    if tries>max_attempts:
+                        break
+                    proposed=dict(part,X_mm=x,Y_mm=y,Z_mm=z)
+                    if any(_collision(proposed,other) for other in placed):
+                        continue
+                    if not _order_pair_ok(proposed,placed,ranks):
+                        continue
+                    if _support_ratio(placed,proposed,deck,base_z)+1e-6<required:
+                        continue
+                    short_bearing=sum(
+                        1 for r in placed
+                        if float(r["Länge_mm"])<=short_limit
+                        and abs(float(r["Z_mm"])+float(r["Höhe_mm"])-z)<.2
+                        and (min(x+length,float(r["X_mm"])+float(r["Länge_mm"]))-max(x,float(r["X_mm"]))>1.)
+                        and (min(y+width,float(r["Y_mm"])+float(r["Breite_mm"]))-max(y,float(r["Y_mm"]))>1.)
+                    )
+                    # Whole-layer selection: first use a real long carrier,
+                    # then the lowest feasible support plane and free
+                    # adjacent X intervals, instead of always the same tower.
+                    if strategy=="spread_right":
+                        score=(short_bearing,z,-x,abs((y+width/2.)-deck_width/2.))
+                    elif strategy=="balanced":
+                        score=(short_bearing,z,abs(x+length/2.-deck_end/2.),abs(y+width/2.-deck_width/2.))
+                    elif strategy=="low":
+                        score=(z,short_bearing,x,abs((y+width/2.)-deck_width/2.))
+                    else:
+                        score=(short_bearing,z,x,abs((y+width/2.)-deck_width/2.))
+                    choices.append((score,proposed))
+                if tries>max_attempts:
+                    break
+            if not choices:
+                successful=False
+                break
+            placed.append(min(choices,key=lambda item:item[0])[1])
+        if not successful or len(placed)!=len(original):
+            continue
+        new_height=max(float(r["Z_mm"])+float(r["Höhe_mm"]) for r in placed)
+        new_links=_short_on_short_links(placed,short_limit)
+        if (new_height>before_height+.1
+                or (new_links>=before_links and new_height>=before_height-.5)):
+            continue
+        dx,dy=_cog_deviation(placed,deck)
+        if dx>original_cog[0]+75. or dy>original_cog[1]+50.:
+            continue
+        if any(_support_ratio(placed,r,deck,base_z)+1e-6<required
+               for r in placed):
+            continue
+        full=pd.DataFrame(placed)
+        if (not _respects_order(full,ranks)
+                or not geometry(full,frame).empty
+                or not support_chain(full,frame).empty
+                or not physical(full).empty):
+            continue
+        score=(new_height,new_links,dx+dy)
+        if best_full is None or score<best_full[0]:
+            best_full=(score,placed)
+    return (best_full[1],len(mobile)) if best_full else (rows,0)
+
+
 def _move_upper_items(rows, deck, ranks, *, geometry, support_chain, physical,
                       min_ratio, max_moves=28, max_trials_per_part=700):
     if not rows or any(str(r.get("Typ")) != "Bauteil" for r in rows):
@@ -240,10 +444,45 @@ def distribute_short_parts_on_lower_surfaces(
             float(r["Z_mm"])+float(r["Höhe_mm"])
             for r in original_rows
         )
-        improved, moves = _move_upper_items(
+        # First jointly rearrange all movable short members. Keep the
+        # conservative former single-piece procedure as a tested fallback.
+        group_rows, group_moves = _rebuild_upper_layer(
             original_rows, deck, ranks,
             geometry=geometry, support_chain=support_chain, physical=physical,
             min_ratio=max(.65, float(min_support_ratio)),
+        )
+        greedy_rows, greedy_moves = _move_upper_items(
+            original_rows, deck, ranks,
+            geometry=geometry, support_chain=support_chain, physical=physical,
+            min_ratio=max(.65, float(min_support_ratio)),
+        )
+        min_length = min(float(r["Länge_mm"]) for r in original_rows)
+        short_limit = 1.7 * min_length
+        original_height = max(
+            float(r["Z_mm"])+float(r["Höhe_mm"]) for r in original_rows
+        )
+        original_links = _short_on_short_links(original_rows, short_limit)
+        choices = [(original_rows, 0)]
+        for rows_candidate, count in (
+            (group_rows, group_moves), (greedy_rows, greedy_moves)
+        ):
+            if count <= 0:
+                continue
+            height_candidate = max(
+                float(r["Z_mm"])+float(r["Höhe_mm"]) for r in rows_candidate
+            )
+            links_candidate = _short_on_short_links(rows_candidate, short_limit)
+            if height_candidate <= original_height + .1 and (
+                height_candidate < original_height - .5
+                or links_candidate < original_links
+            ):
+                choices.append((rows_candidate, count))
+        improved, moves = min(
+            choices,
+            key=lambda c:(
+                max(float(r["Z_mm"])+float(r["Höhe_mm"]) for r in c[0]),
+                _short_on_short_links(c[0], short_limit),
+            ),
         )
         max_after = max(
             float(r["Z_mm"])+float(r["Höhe_mm"])
