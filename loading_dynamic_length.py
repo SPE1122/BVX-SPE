@@ -122,10 +122,17 @@ def calculate_dynamic_longitudinal(
     if not _respects_order(real, ranks):
         return empty, empty, "Reihenfolge / Auflage unzulässig"
     deck_df = pd.DataFrame([platform])
-    if (not find_geometry_conflicts(candidate, deck_df).empty or
-        not support_chain_issues(candidate, deck_df).empty or
-        not physical_conflicts(candidate).empty):
-        return empty, empty, "Sicherheitsprüfung nicht bestanden"
+    geometry_problems = find_geometry_conflicts(candidate, deck_df)
+    support_problems = support_chain_issues(candidate, deck_df)
+    physical_problems = physical_conflicts(candidate)
+    if (not geometry_problems.empty or not support_problems.empty
+            or not physical_problems.empty):
+        return empty, empty, (
+            "Sicherheitsprüfung nicht bestanden: "
+            f"Geometrie={len(geometry_problems)}, "
+            f"Auflagekette={len(support_problems)}, "
+            f"Kollision={len(physical_problems)}"
+        )
     candidate.attrs["dynamic_longitudinal"] = {
         "lanes": 2,
         "positions_per_lane": slots_per_lane,
