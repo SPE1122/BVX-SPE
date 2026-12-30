@@ -11,7 +11,7 @@ import bvx_auswertung_streamlit as app
 
 class IndependentFourZoneTests(unittest.TestCase):
     def test_four_zone_search_keeps_all_units_and_four_footprints(self):
-        from tests.test_flexible_loading_integration import make_platform
+        from test_flexible_loading_integration import make_platform
         from loading_four_zone_independent import calculate_four_zone_independent
 
         deck = make_platform(width=2500).iloc[0].copy()
