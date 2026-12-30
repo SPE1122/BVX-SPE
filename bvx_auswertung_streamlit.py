@@ -7159,6 +7159,7 @@ def create_variant_a_loading_plan(
     enable_multilayer_compaction: bool = False,
     avoid_unnecessary_overhang: bool = False,
     flexible_lane_compare: bool = False,
+    four_zone_compare: bool = False,
     flexible_width_compare: bool = False,
     prefer_side_balance: bool = False,
 ) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
@@ -7916,7 +7917,7 @@ def create_variant_a_loading_plan(
             else:
                 longitudinal_diag['Entscheidung'] = 'Standard behalten: keine vollständig gültige geordnete Variante'
         # Zusätzliche Suchwege bleiben von Standard und bisherigen Längsstapeln getrennt.
-        if flexible_lane_compare or flexible_width_compare or prefer_side_balance:
+        if flexible_lane_compare or four_zone_compare or flexible_width_compare or prefer_side_balance:
             try:
                 flex_module = _load_optional_flexible_variants()
             except (ImportError, AttributeError) as exc:
@@ -7931,7 +7932,8 @@ def create_variant_a_loading_plan(
             if flex_module is not None:
                 flex_rows, _flex_sum, flex_reason = flex_module.calculate_flexible_loading(
                     physical_order, platform_row,
-                    two_lane=bool(flexible_lane_compare),
+                    two_lane=bool(flexible_lane_compare or four_zone_compare),
+                    four_zone_compare=bool(four_zone_compare),
                     flexible_width=bool(flexible_width_compare or prefer_side_balance),
                     init_platform_state=init_platform_state,
                     can_place_stable=can_place_stable,
@@ -7975,7 +7977,7 @@ def create_variant_a_loading_plan(
                     base_pairs = flex_module.laengspaare_je_seite(loaded, platform_row)
                     flex_pairs = flex_module.laengspaare_je_seite(flex_rows, platform_row)
                     better_four_zone = (
-                        bool(flexible_lane_compare)
+                        bool(four_zone_compare)
                         and flex_pairs == 2
                         and flex_pairs > base_pairs
                         and flex_q['sp_mm'] <= base_q['sp_mm'] + 50.0
@@ -8124,7 +8126,7 @@ def create_variant_a_loading_plan(
                 lambda v: v if 'V21 Pritschenblock' in v else f'{v} / V21 Pritschenblock'
             )
         summary = recompute_summary_from_placements(loaded, platform_df)
-        if bool(prefer_length_before_stack or flexible_lane_compare or flexible_width_compare or prefer_side_balance):
+        if bool(prefer_length_before_stack or flexible_lane_compare or four_zone_compare or flexible_width_compare or prefer_side_balance):
             loaded.attrs['longitudinal_diagnostic'] = longitudinal_diag
         return True, loaded, summary
 
@@ -8233,7 +8235,7 @@ def create_variant_a_loading_plan(
 
             units_for_platform = candidate['units'].copy()
             unit_counter += len(units_for_platform)
-            if bool(prefer_length_before_stack or flexible_lane_compare or flexible_width_compare or prefer_side_balance):
+            if bool(prefer_length_before_stack or flexible_lane_compare or four_zone_compare or flexible_width_compare or prefer_side_balance):
                 details = candidate['loaded'].attrs.get('longitudinal_diagnostic', {})
                 if details:
                     parts = []
@@ -8377,7 +8379,7 @@ def create_variant_a_loading_plan(
             'Diagnose_Längsstapel': ' / '.join(
                 f"{d['Pritsche']}: {d['Ergebnis']} | {d['Prüfungen']}"
                 for d in best_try.get('longitudinal_diagnostic_rows', [])
-            ) if bool(prefer_length_before_stack or flexible_lane_compare or flexible_width_compare or prefer_side_balance) else '',
+            ) if bool(prefer_length_before_stack or flexible_lane_compare or four_zone_compare or flexible_width_compare or prefer_side_balance) else '',
         })
 
         remaining_parts = remaining_parts.iloc[int(best_try['parts_loaded_count']):].copy().reset_index(drop=True)
@@ -15315,6 +15317,7 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
             'Standardverladung',
             'Hintereinander – breite/mittige Elemente (Vergleich)',
             'Hintereinander – zweispurige Verladung (Vergleich)',
+            'Links/Rechts + Vorne/Hinten (Test)',
         ],
         index=0,
         key='longitudinal_mode_v137',
@@ -15322,6 +15325,9 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
     )
     try_length_first_compare = longitudinal_mode == 'Hintereinander – breite/mittige Elemente (Vergleich)'
     flexible_lane_compare = longitudinal_mode == 'Hintereinander – zweispurige Verladung (Vergleich)'
+    four_zone_compare = longitudinal_mode == 'Links/Rechts + Vorne/Hinten (Test)'
+    if four_zone_compare:
+        st.caption('Neue, getrennte Vier-Zonen-Suche. Die bisherige zweispurige Vergleichsvariante bleibt unverändert.')
     flexible_width_compare = st.checkbox(
         'Flexible Breitenbelegung zusätzlich prüfen',
         value=False,
@@ -15581,6 +15587,7 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
             'allow_rotation': bool(allow_rotation),
             'try_length_first_compare': bool(try_length_first_compare),
             'flexible_lane_compare': bool(flexible_lane_compare),
+            'four_zone_compare': bool(four_zone_compare),
             'flexible_width_compare': bool(flexible_width_compare),
             'prefer_side_balance': bool(prefer_side_balance),
             'max_fuhren': int(max_fuhren),
@@ -15703,7 +15710,7 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
             # Reihenfolge bleiben die unveränderte Ausgangsbasis.
             diagnostic_runs = {'standard': placements_df.attrs.get('loading_diagnostics')}
             comparison_text = ''
-            if bool(try_length_first_compare or flexible_lane_compare or flexible_width_compare or prefer_side_balance):
+            if bool(try_length_first_compare or flexible_lane_compare or four_zone_compare or flexible_width_compare or prefer_side_balance):
                 standard_fuhren = len(fuhren_log_df) if fuhren_log_df is not None else 0
                 # Eine Fuhre mit mehreren Pritschen braucht bei aktivierter
                 # Seitenbalance ebenfalls den Variantenvergleich.
@@ -15740,6 +15747,7 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
                             max_unsupported_side_percent=float(max_unsupported_side_percent),
                             prefer_length_before_stack=bool(try_length_first_compare),
                             flexible_lane_compare=bool(flexible_lane_compare),
+                            four_zone_compare=bool(four_zone_compare),
                             flexible_width_compare=bool(flexible_width_compare),
                             prefer_side_balance=bool(prefer_side_balance),
                             fuhre_split_attr=effective_fuhre_split_attr,
@@ -15964,7 +15972,7 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
                         and _max_load_height(alt_placements) <= _max_load_height(placements_df) - 50.0
                     )
                     four_zone_gain = False
-                    if bool(flexible_lane_compare) and alt_has_ordered_stacks:
+                    if bool(four_zone_compare) and alt_has_ordered_stacks:
                         try:
                             flex_eval = _load_optional_flexible_variants()
                             standard_pairs = sum(
@@ -16051,7 +16059,7 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
                 'diagnostic_elapsed_seconds': time.perf_counter() - diagnostic_started,
                 'longitudinal_diagnostic_report': (
                     longitudinal_diagnostic_report
-                    if bool(try_length_first_compare or flexible_lane_compare or flexible_width_compare or prefer_side_balance) and 'longitudinal_diagnostic_report' in locals()
+                    if bool(try_length_first_compare or flexible_lane_compare or four_zone_compare or flexible_width_compare or prefer_side_balance) and 'longitudinal_diagnostic_report' in locals()
                     else pd.DataFrame()
                 ),
                 'signature': automatic_input_signature,
