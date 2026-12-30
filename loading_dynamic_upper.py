@@ -108,6 +108,86 @@ def _order_pair_ok(proposed, others, ranks):
     return True
 
 
+def _balance_upper_group(rows, mobile_ids, deck, ranks, *,
+                         short_limit, min_ratio, base_z,
+                         original_deviation, max_height, max_moves=4):
+    """Move a few short upper pieces within their real supporting surfaces.
+
+    A group layout that is flatter but shifts its center too far is not
+    acceptable. This optional pass reduces that shift without creating any
+    new short-on-short tower links or raising the overall height.
+    """
+    allowed_x=original_deviation[0]+75.
+    allowed_y=original_deviation[1]+50.
+    placed=[dict(r) for r in rows]
+    width=float(deck["Breite_mm"])
+    end=(float(deck["Länge_mm"])
+         +float(deck.get("Überhang_hinten_mm",0.) or 0.)
+         +float(deck.get("Überhang_vorne_mm",0.) or 0.))
+    for _ in range(max_moves):
+        old_dx,old_dy=_cog_deviation(placed,deck)
+        old_cost=max(0.,old_dx-allowed_x)+max(0.,old_dy-allowed_y)
+        if old_cost<=.1:
+            break
+        before_links=_short_on_short_links(placed,short_limit)
+        best=None
+        for item in placed:
+            if str(item["Einheit_ID"]) not in mobile_ids:
+                continue
+            others=[r for r in placed if r["Einheit_ID"]!=item["Einheit_ID"]]
+            tested=set()
+            trials=0
+            surfaces=sorted(
+                others,
+                key=lambda r:(
+                    float(r["Z_mm"])+float(r["Höhe_mm"]),
+                    -float(r["Länge_mm"])*float(r["Breite_mm"]),
+                ),
+            )
+            for supporter in surfaces:
+                z=round(float(supporter["Z_mm"])+float(supporter["Höhe_mm"]),1)
+                if z>float(item["Z_mm"])+.1:
+                    continue
+                for x,y in _positions_on_surface(item,supporter,others,width,end):
+                    key=(x,y,z)
+                    if key in tested:
+                        continue
+                    tested.add(key)
+                    trials+=1
+                    if trials>700:
+                        break
+                    if (abs(x-float(item["X_mm"]))<.1
+                            and abs(y-float(item["Y_mm"]))<.1
+                            and abs(z-float(item["Z_mm"]))<.1):
+                        continue
+                    candidate_part=dict(item,X_mm=x,Y_mm=y,Z_mm=z)
+                    if (z+float(item["Höhe_mm"])>max_height+.1
+                            or any(_collision(candidate_part,r) for r in others)
+                            or not _order_pair_ok(candidate_part,others,ranks)
+                            or _support_ratio(others,candidate_part,deck,base_z)+1e-6<min_ratio):
+                        continue
+                    candidate=others+[candidate_part]
+                    if _short_on_short_links(candidate,short_limit)>before_links:
+                        continue
+                    if any(_support_ratio(candidate,r,deck,base_z)+1e-6<min_ratio
+                           for r in candidate):
+                        continue
+                    dx,dy=_cog_deviation(candidate,deck)
+                    new_cost=max(0.,dx-allowed_x)+max(0.,dy-allowed_y)
+                    if new_cost>=old_cost-.1:
+                        continue
+                    score=(new_cost,dx+dy,
+                           _short_on_short_links(candidate,short_limit))
+                    if best is None or score<best[0]:
+                        best=(score,candidate)
+                if trials>700:
+                    break
+        if best is None:
+            break
+        placed=best[1]
+    return placed
+
+
 def _rebuild_upper_layer(rows, deck, ranks, *, geometry, support_chain,
                          physical, min_ratio, max_attempts=450):
     """Rebuild ALL movable short upper pieces in bottom-to-top load order.
@@ -273,7 +353,18 @@ def _rebuild_upper_layer(rows, deck, ranks, *, geometry, support_chain,
             continue
         dx,dy=_cog_deviation(placed,deck)
         if dx>original_cog[0]+75. or dy>original_cog[1]+50.:
-            continue
+            # Preserve the original center-of-gravity tolerance while
+            # allowing broad upper layouts that need a small X/Y rebalance.
+            placed=_balance_upper_group(
+                placed,mobile_ids,deck,ranks,
+                short_limit=short_limit,min_ratio=required,base_z=base_z,
+                original_deviation=original_cog,max_height=before_height,
+            )
+            dx,dy=_cog_deviation(placed,deck)
+            if dx>original_cog[0]+75. or dy>original_cog[1]+50.:
+                continue
+        new_height=max(float(r["Z_mm"])+float(r["Höhe_mm"]) for r in placed)
+        new_links=_short_on_short_links(placed,short_limit)
         if any(_support_ratio(placed,r,deck,base_z)+1e-6<required
                for r in placed):
             continue
