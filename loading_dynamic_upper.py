@@ -939,7 +939,15 @@ def distribute_short_parts_on_lower_surfaces(
             physical=physical, min_ratio=max(.65,float(min_support_ratio)),
             locked_ids=locked_ids,
         )
-        moves += lateral_moves + surface_moves
+        # A whole contiguous row must move simultaneously: shifting only
+        # one top short part merely moves its gap to a different X slot.
+        from loading_dynamic_surface_fill import slide_contiguous_upper_short_rows
+        improved, row_moves = slide_contiguous_upper_short_rows(
+            improved, deck, ranks,
+            geometry=geometry, support_chain=support_chain,
+            physical=physical, min_ratio=max(.65,float(min_support_ratio)),
+        )
+        moves += lateral_moves + surface_moves + row_moves
         max_after = max(
             float(r["Z_mm"])+float(r["Höhe_mm"])
             for r in improved
@@ -959,6 +967,7 @@ def distribute_short_parts_on_lower_surfaces(
                 "Neu verteilte kurze Elemente": moves,
                 "Seitlich umverteilte obere Elemente": lateral_moves,
                 "Freie Rechteckflächen genutzt": surface_moves,
+                "Gemeinsam verschobene obere Reihen-Elemente": row_moves,
                 "Zusätzliche Flächensuche": bool(extra_area_search),
                 "Schwerpunkt Y vorher mm": round(
                     _cog_deviation(original_rows,deck)[1],1
