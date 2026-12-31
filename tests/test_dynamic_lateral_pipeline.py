@@ -34,8 +34,8 @@ class RealPipelineLateralTest(unittest.TestCase):
             before, _, before_decks, before_trips, before_units = _plan()
         after, _, decks, trips, units = _plan()
 
-        first = before.set_index("Einheit_ID")
-        final = after.set_index("Einheit_ID")
+        first = before.set_index("Einheit_ID").sort_index()
+        final = after.set_index("Einheit_ID").sort_index()
         moved = (
             first[["X_mm","Y_mm","Z_mm"]].round(1)
             != final[["X_mm","Y_mm","Z_mm"]].round(1)
