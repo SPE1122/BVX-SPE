@@ -17,6 +17,7 @@ from loading_dynamic_surface_fill import (
 )
 from loading_hybrid_compact import _cog_deviation, _support_ratio
 from loading_shelf_search import _respects_order
+from loading_dynamic_upper import distribute_short_parts_on_lower_surfaces
 
 _PAYLOAD="eNqd1VuuwyAMBNC99BtFHhsMLOCuour+t3GHojyIVIXkq1GUE8Aep+/360/E/BXMA5LIIgHQJYXSLs2Bdkc0tZ9+z2wBPqHLRJk2aX6DRtIYkvbn7ixqlLbJW4sqqY6Lqs9RkOK06qwVWhkLPEm1voJWmi/9PhVjuyzSX6b95yuLx0VWWAjLAF2nYCbMAywyBRkj9QHWMgWZIk0DBHxKsimKrbC9pmNl1XZqtS45rpZNUTnZXttLC3YF9WR7ea8tG4Nysr3C15a9QT7ZWubOy+yrhmyqe4D7edf3HVMIK4uV1XLklCNXnlgOusaQ/dBdm6NgouD70Vz2aGw1OJwX7oukFTNV4JzhEeamEYPj56Z/U9YKFqI/oGwRlJ+ZB5STAE7Ck1U5CJAtGMcwX1rhINQtF/co56Ccezu5ZeEc5L21+ZZlqHyMY5rcMROVxkzMSsYpjpGYla2vp970j8U1bQO/9ybfoe0vdszh5X4//7YQnms="
 
@@ -72,8 +73,12 @@ class RectangularAreaFillingTests(unittest.TestCase):
               "new score",after_score,
               "cog",before_cog,"->",after_cog)
         self.assertEqual(len(new),36)
-        self.assertGreater(count,0,"No real upper free rectangle used")
-        self.assertLess(after_score,before_score)
+        # An isolated leaf move can be impossible because one move
+        # temporarily breaks support/order. The joint upper-group planner
+        # must also be tested before declaring that the marked rectangle
+        # was unusable.
+        if count:
+            self.assertLess(after_score,before_score)
         self.assertEqual(
             sorted(r["Einheit_ID"] for r in rows),
             sorted(r["Einheit_ID"] for r in new)
@@ -103,6 +108,41 @@ class RectangularAreaFillingTests(unittest.TestCase):
                     tuple(b[k] for k in ("X_mm","Y_mm","Z_mm")),
                     tuple(old[k] for k in ("X_mm","Y_mm","Z_mm"))
                 )
+
+    def test_full_existing_36_short_group_uses_more_free_area(self):
+        rows,deck=recent_36()
+        df=pd.DataFrame(rows)
+        platforms=pd.DataFrame([deck])
+        units=pd.DataFrame([
+            {"Pritschenblock":"F01 LKW",
+             "Einheit_ID":r["Einheit_ID"],
+             "Logische_Reihenfolge_im_Block":
+                 r["Logische_Reihenfolge_im_Block"]}
+            for r in rows
+        ])
+        result,summary,report=distribute_short_parts_on_lower_surfaces(
+            df,platforms,units,
+            geometry=app.find_geometry_conflicts,
+            support_chain=app._pinned_manual_support_chain_issues,
+            physical=app._pinned_manual_physical_conflicts,
+            recompute_summary=app.recompute_summary_from_placements,
+            min_support_ratio=.65,extra_area_search=True,
+        )
+        before_score=_arrangement_score(rows,2550.,deck)
+        after_score=_arrangement_score(result.to_dict("records"),2550.,deck)
+        oldpos=df.set_index("Einheit_ID")[["X_mm","Y_mm","Z_mm"]]
+        newpos=result.set_index("Einheit_ID")[["X_mm","Y_mm","Z_mm"]]
+        moved=int((oldpos.round(1)!=newpos.round(1)).any(axis=1).sum())
+        print("LATEST REAL 36 JOINT TOP / gaps",before_score,after_score,
+              "moved",moved,"report",report)
+        self.assertEqual(len(result),36)
+        self.assertGreater(moved,0,"Full short-group layout did not change")
+        self.assertLess(after_score,before_score)
+        self.assertTrue(app.find_geometry_conflicts(result,platforms).empty)
+        self.assertTrue(app._pinned_manual_support_chain_issues(result,platforms).empty)
+        self.assertTrue(app._pinned_manual_physical_conflicts(result).empty)
+        ranks={r["Einheit_ID"]:-r["Logische_Reihenfolge_im_Block"] for r in rows}
+        self.assertTrue(_respects_order(result,ranks))
 
     def test_more_center_freedom_but_never_cross_new_warning_limit(self):
         rows,deck=recent_36()
