@@ -14,6 +14,7 @@ import pandas as pd
 import verladeplanung_entwicklung as planner
 from loading_dynamic_upper import (
     _fill_free_top_surfaces_across_lanes, _max_short_tower_depth,
+    _short_tower_depths,
 )
 from loading_hybrid_compact import _support_ratio, _cog_deviation
 from loading_shelf_search import _respects_order
@@ -103,7 +104,12 @@ class Current36LateralFillTests(unittest.TestCase):
               "LATERAL MOVES",count)
         self.assertGreater(count,0)
         self.assertGreater(top_left_after,top_left_before)
-        self.assertLess(depth_after,depth_before)
+        self.assertLessEqual(depth_after,depth_before)
+        self.assertLess(
+            sum(d>=3 for d in _short_tower_depths(result,2550.).values()),
+            sum(d>=3 for d in _short_tower_depths(rows,2550.).values()),
+            "Must remove one visibly tall short-item column",
+        )
         self.assertLess(after["E0003"]["Y_mm"],100.)
         self.assertAlmostEqual(after["E0003"]["Z_mm"],1520.)
         self.assertEqual(sorted(before),sorted(after))
