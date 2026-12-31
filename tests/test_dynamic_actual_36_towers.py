@@ -66,7 +66,7 @@ class Real36TowerTests(unittest.TestCase):
         )
         by_id={str(r["Einheit_ID"]):r for r in improved}
         for orig in rows:
-            if float(orig["Länge_mm"])>=3000. or float(orig["Z_mm"])<=440.1:
+            if float(orig["Länge_mm"])>=3000. or float(orig["Z_mm"])<=260.1:
                 now=by_id[str(orig["Einheit_ID"])]
                 self.assertEqual(
                     tuple(float(now[key]) for key in ("X_mm","Y_mm","Z_mm")),
