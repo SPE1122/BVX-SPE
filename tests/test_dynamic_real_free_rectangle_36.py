@@ -130,8 +130,8 @@ class RectangularAreaFillingTests(unittest.TestCase):
         )
         before_score=_arrangement_score(rows,2550.,deck)
         after_score=_arrangement_score(result.to_dict("records"),2550.,deck)
-        oldpos=df.set_index("Einheit_ID")[["X_mm","Y_mm","Z_mm"]]
-        newpos=result.set_index("Einheit_ID")[["X_mm","Y_mm","Z_mm"]]
+        oldpos=df.set_index("Einheit_ID")[["X_mm","Y_mm","Z_mm"]].sort_index()
+        newpos=result.set_index("Einheit_ID")[["X_mm","Y_mm","Z_mm"]].sort_index()
         moved=int((oldpos.round(1)!=newpos.round(1)).any(axis=1).sum())
         print("LATEST REAL 36 JOINT TOP / gaps",before_score,after_score,
               "moved",moved,"report",report)
