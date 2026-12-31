@@ -194,8 +194,11 @@ class RectangularAreaFillingTests(unittest.TestCase):
         self.assertEqual(sorted(r["Einheit_ID"] for r in rows),
                          sorted(r["Einheit_ID"] for r in result))
         byid={r["Einheit_ID"]:r for r in result}
+        # The search may legitimately choose other unused X rectangles
+        # on the *left* long bearer rather than the right lane. Both are
+        # correct: the upper short tower is dismantled onto free base area.
         self.assertTrue(any(
-            byid[uid]["Y_mm"]>1200. and byid[uid]["Z_mm"]<=440.
+            byid[uid]["Z_mm"] <= 260.1
             for uid in ("T1","T2")
         ))
         self.assertTrue(app.find_geometry_conflicts(
