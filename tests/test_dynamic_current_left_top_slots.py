@@ -15,7 +15,8 @@ import verladeplanung_entwicklung as planner
 from loading_dynamic_upper import (
     _fill_free_top_surfaces_across_lanes, _max_short_tower_depth,
 )
-from loading_hybrid_compact import _support_ratio
+from loading_hybrid_compact import _support_ratio, _cog_deviation
+from loading_shelf_search import _respects_order
 
 _DATA = "eNqdlktuwzAMRO+SteCKpL4HyCmCLIr2Cr1/SSvRWAYCy175wUgeJM1QyeNxu3sv6eZu99+/n+8vQ0mOvfeLd0S8RFcMJRHZG8/RHus7rnUpT9ccEQ5Fid0haV4SIFGU4GJu3zixEIFDUaQ7ziyEIVEUHhfCaUpCkCgK7VYyafGwKIofw5mTcO0SQ66O0ipZPx+CYXlpuT1WR855SW9HgUORy+BIPOXIcChyHhzFTznQVkNOg6OWKQfaashxcBClKQnyNWTqybRQxmhYYJFYl9w1CNiQ/U7T0jnUECI2pLrTtICONUjZkMpO0zI61iBoQ8o7TS1zZ4M5NGR2uTBjhNrZUGzqbfuJwxLDW4M7wZDFJbmiwfVkyMEV2rRG5iyE/hpScoFex5A82vf2bM+GQl1C96DDhmR3wSUPdmVIwaX0cVefLThiQ9Jrly5YkLchsVbkggWDaUg6mFfWgrk0JN+7tx2oQ43HXCrV3rxzEkylUtk3ZnJHHkOplNGXfMqC/iqlcQbi5H7QXaU4Nm7Wgd4qhbFvs45NUzTiXcLtrjuWbC4pvRWQcD4j2fxt0V95JNyyOdzP8x/sMgUl"
 
@@ -64,6 +65,21 @@ class Current36LateralFillTests(unittest.TestCase):
             r["Einheit_ID"]:-r["Logische_Reihenfolge_im_Block"]
             for r in rows
         }
+        part=before["E0003"]
+        testpart=dict(part,X_mm=2100.,Y_mm=25.)
+        trial=[r for r in rows if r["Einheit_ID"]!="E0003"]+[testpart]
+        tdf=pd.DataFrame(trial)
+        baseline_cog=_cog_deviation(rows,deck)
+        new_cog=_cog_deviation(trial,deck)
+        print("DEBUG LEFT E3 candidate",
+            "full_ratio", min(_support_ratio(trial,r,deck,80.) for r in trial),
+            "baseline_ratio", min(_support_ratio(rows,r,deck,80.) for r in rows),
+            "order", _respects_order(tdf,ranks),
+            "geometry",len(planner.find_geometry_conflicts(tdf,pd.DataFrame([deck]))),
+            "support",len(planner._pinned_manual_support_chain_issues(tdf,pd.DataFrame([deck]))),
+            "physical",len(planner._pinned_manual_physical_conflicts(tdf)),
+            "cog",baseline_cog,new_cog,
+            "tower",_max_short_tower_depth(trial,2550.))
         result,count=_fill_free_top_surfaces_across_lanes(
             rows,deck,ranks,
             geometry=planner.find_geometry_conflicts,
