@@ -1,9 +1,9 @@
-"""End-to-end actual 36-part shape regression and postprocessor transparency.
+"""Regression: side-fill must survive the COMPLETE 36-unit loading pipeline.
 
-CI captures original dynamic packing and verified compacted packing at the
-only point where the development app calls the dynamic upper optimization.
-A direct second-stage move must be tested with the *same reference* passed
-by the app, not just the already improved 1700-mm plan.
+A standalone direct placement test passed in PR #30, but a real Streamlit
+diagnostic from commit 8aa6d18 confirmed the actual output was byte-for-byte
+unchanged. This compares both full app paths, and exercises the real center
+of gravity limit instead of mocking the safety validation.
 """
 import unittest
 from unittest.mock import patch
@@ -11,69 +11,75 @@ from unittest.mock import patch
 import pandas as pd
 import verladeplanung_entwicklung as app
 from loading_dynamic_upper import (
-    distribute_short_parts_on_lower_surfaces,
-    _fill_free_top_surfaces_across_lanes,
-    _max_short_tower_depth,
+    _max_short_tower_depth, _short_tower_depths,
 )
-from loading_hybrid_compact import _cog_deviation
 from test_dynamic_layerwise_36 import _plan
 
 
 class RealPipelineLateralTest(unittest.TestCase):
-    def test_actual_app_flow_new_lateral_layer_is_observable(self):
-        observed = {}
-        def inspect(placements, platforms, units, **kwargs):
-            compacted, summary, report = distribute_short_parts_on_lower_surfaces(
-                placements, platforms, units, **kwargs
-            )
-            observed["before"] = placements.copy()
-            observed["after"] = compacted.copy()
-            observed["deck"] = platforms.iloc[0]
-            observed["units"] = units.copy()
-            observed["report"] = report
-            old_group = placements.to_dict("records")
-            new_group = compacted.to_dict("records")
-            before_cog = _cog_deviation(old_group, platforms.iloc[0])
-            after_cog = _cog_deviation(new_group, platforms.iloc[0])
-            ranks = {
-                str(r["Einheit_ID"]):-int(r["Logische_Reihenfolge_im_Block"])
-                for _,r in units.iterrows()
-            }
-            (late_original, late_count_original) = _fill_free_top_surfaces_across_lanes(
-                new_group,platforms.iloc[0],ranks,
-                geometry=app.find_geometry_conflicts,
-                support_chain=app._pinned_manual_support_chain_issues,
-                physical=app._pinned_manual_physical_conflicts,
-                min_ratio=.65,
-                reference_rows=old_group,
-            )
-            (late_current, late_count_current) = _fill_free_top_surfaces_across_lanes(
-                new_group,platforms.iloc[0],ranks,
-                geometry=app.find_geometry_conflicts,
-                support_chain=app._pinned_manual_support_chain_issues,
-                physical=app._pinned_manual_physical_conflicts,
-                min_ratio=.65,
-                reference_rows=new_group,
-            )
-            observed["late_original"] = late_count_original
-            observed["late_current"] = late_count_current
-            print("PIPELINE ORIGINAL COG", before_cog, "COMPACTED COG", after_cog)
-            print("PIPELINE LATERAL RECHECK with original",late_count_original,
-                  "with compacted",late_count_current)
-            print("PIPELINE DYNAMIC REPORT",report)
-            return compacted,summary,report
+    def test_full_36_unit_plan_shows_lateral_move_to_left_top(self):
+        # Reproduce the previous production output exactly: same dynamic
+        # candidate, same compacting, but without the new lateral stage.
         with patch(
-            "loading_dynamic_upper.distribute_short_parts_on_lower_surfaces",
-            side_effect=inspect,
+            "loading_dynamic_upper._fill_free_top_surfaces_across_lanes",
+            side_effect=lambda rows, deck, ranks, **k: (rows, 0),
         ):
-            out, summary, decks, trips, units = _plan()
-        self.assertEqual(len(out),36)
-        self.assertTrue(observed["report"])
+            before, _, before_decks, before_trips, before_units = _plan()
+        after, _, decks, trips, units = _plan()
+
+        first = before.set_index("Einheit_ID")
+        final = after.set_index("Einheit_ID")
+        moved = (
+            first[["X_mm","Y_mm","Z_mm"]].round(1)
+            != final[["X_mm","Y_mm","Z_mm"]].round(1)
+        ).any(axis=1)
+        report = after.attrs.get("dynamic_layered_report", [])
+        print("FULL 36 PIPELINE lateral moved", int(moved.sum()),
+              "report", report)
+        self.assertEqual(len(before),36)
+        self.assertEqual(len(after),36)
+        self.assertTrue(report)
+        self.assertGreater(
+            int(report[0]["Seitlich umverteilte obere Elemente"]), 0,
+            "Standalone left move works but not in the full plan",
+        )
+        self.assertGreater(int(moved.sum()),0)
+        self.assertGreater(float(first.loc["E0003","Y_mm"]),1000.)
+        self.assertLess(float(final.loc["E0003","Y_mm"]),100.)
         self.assertEqual(
-            sorted(observed["before"]["Einheit_ID"].astype(str)),
-            sorted(out["Einheit_ID"].astype(str))
+            sorted(before.Einheit_ID.astype(str)),
+            sorted(after.Einheit_ID.astype(str)),
+        )
+        self.assertEqual(len(decks),len(before_decks))
+        self.assertEqual(len(trips),len(before_trips))
+        self.assertLessEqual(
+            float((after.Z_mm+after["Höhe_mm"]).max()),
+            float((before.Z_mm+before["Höhe_mm"]).max())+.1,
+        )
+        for _, old in before.iterrows():
+            if old["Länge_mm"] > 2550. or old["Z_mm"] <= 260.1:
+                newer = final.loc[old["Einheit_ID"]]
+                self.assertEqual(
+                    tuple(float(newer[k]) for k in ("X_mm","Y_mm","Z_mm")),
+                    tuple(float(old[k]) for k in ("X_mm","Y_mm","Z_mm")),
+                )
+        self.assertTrue(app.find_geometry_conflicts(after,decks).empty)
+        self.assertTrue(app._pinned_manual_support_chain_issues(after,decks).empty)
+        self.assertTrue(app._pinned_manual_physical_conflicts(after).empty)
+        # The real UI warns above 10% of deck width, or 100mm minimum;
+        # do not create a new centerline warning as a result of side fill.
+        deck = decks.iloc[0]
+        y_mid = float(deck["Breite_mm"]) / 2.
+        total_weight = float(after["Gewicht_kg"].sum())
+        y_cog = float(
+            ((after["Y_mm"]+after["Breite_mm"]/2.)*
+             after["Gewicht_kg"]).sum()/total_weight
+        )
+        self.assertLessEqual(
+            abs(y_cog-y_mid),
+            max(100.,float(deck["Breite_mm"])*.1)+1.,
         )
 
 
-if __name__=="__main__":
+if __name__ == "__main__":
     unittest.main()
