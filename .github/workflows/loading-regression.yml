@@ -60,6 +60,7 @@ jobs:
           python -m unittest discover -s tests -p 'test_dynamic_current_left_top_slots.py' -v
           python -m unittest discover -s tests -p 'test_dynamic_lateral_pipeline.py' -v
           python -m unittest discover -s tests -p 'test_dynamic_real_free_rectangle_36.py' -v
+          python -m unittest discover -s tests -p 'test_actual_36_upper_row_shift.py' -v
           python -m unittest discover -s tests -p 'test_loading_3d_coordinates.py' -v
           python -m unittest discover -s tests -p 'test_development_excel_numeric_types.py' -v
           python -m unittest discover -s tests -p 'test_dynamic_mode_signature.py' -v
