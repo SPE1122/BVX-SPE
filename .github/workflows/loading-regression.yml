@@ -57,6 +57,7 @@ jobs:
           python -m unittest discover -s tests -p 'test_dynamic_area_option.py' -v
           python -m unittest discover -s tests -p 'test_dynamic_actual_36_towers.py' -v
           python -m unittest discover -s tests -p 'test_dynamic_current_36_both_sides.py' -v
+          python -m unittest discover -s tests -p 'test_dynamic_current_left_top_slots.py' -v
           python -m unittest discover -s tests -p 'test_loading_3d_coordinates.py' -v
           python -m unittest discover -s tests -p 'test_development_excel_numeric_types.py' -v
           python -m unittest discover -s tests -p 'test_dynamic_mode_signature.py' -v

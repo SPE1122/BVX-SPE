@@ -477,6 +477,160 @@ def _rebuild_upper_layer(rows, deck, ranks, *, geometry, support_chain,
     return (best_full[1],len(mobile)) if best_full else (rows,0)
 
 
+def _fill_free_top_surfaces_across_lanes(
+    rows, deck, ranks, *, geometry, support_chain, physical,
+    min_ratio, reference_rows=None, max_moves=6,
+):
+    """Move upper short units sideways onto unused real supports at SAME Z.
+
+    The previous postprocessor accepted only a lower Z. A high short tower
+    could therefore remain on the right while equal-height, fully supported
+    positions were empty on the left. This stage checks both physical lanes,
+    never raises an element, and only accepts a strict reduction in the
+    tallest short-on-short tower after all original safety checks.
+    """
+    if not rows or len(rows) < 4:
+        return rows, 0
+    if any(str(r.get("Typ")) != "Bauteil" for r in rows):
+        return rows, 0
+    if float(deck.get("Einlage_allgemein_mm", 0.) or 0.) > .01:
+        return rows, 0
+    current = [dict(r) for r in rows]
+    reference = [dict(r) for r in (reference_rows or rows)]
+    shortest = min(float(r["Länge_mm"]) for r in current)
+    longest = max(float(r["Länge_mm"]) for r in current)
+    if longest <= shortest * 1.4:
+        return rows, 0
+    limit = 1.7 * shortest
+    base_z = float(deck.get("Kantholz_erste_Lage_mm", 0.) or 0.)
+    low_cutoff = base_z + min(float(r["Höhe_mm"]) for r in current)
+    width = float(deck["Breite_mm"])
+    end_x = (
+        float(deck["Länge_mm"])
+        + float(deck.get("Überhang_hinten_mm", 0.) or 0.)
+        + float(deck.get("Überhang_vorne_mm", 0.) or 0.)
+    )
+    reference_deviation = _cog_deviation(reference, deck)
+    required = max(
+        .65, float(min_ratio),
+        min(_support_ratio(reference, r, deck, base_z) for r in reference),
+    )
+    deck_frame = pd.DataFrame([deck])
+    fixed_height = max(float(r["Z_mm"]) + float(r["Höhe_mm"]) for r in current)
+    moves = 0
+
+    for _ in range(max_moves):
+        old_depths = _short_tower_depths(current, limit)
+        old_max_depth = max(old_depths.values(), default=0)
+        old_tall_count = sum(depth >= 3 for depth in old_depths.values())
+        old_severity = (old_max_depth, old_tall_count)
+        if old_max_depth <= 2:
+            break
+        best = None
+        # Start with actual high towers, not with a general height reduction.
+        eligible = sorted(
+            (
+                r for r in current
+                if float(r["Länge_mm"]) <= limit + .01
+                and float(r["Z_mm"]) > low_cutoff + .1
+                and old_depths.get(str(r["Einheit_ID"]), 0) >= 3
+            ),
+            key=lambda r: (
+                -old_depths.get(str(r["Einheit_ID"]), 0),
+                -float(r["Z_mm"]),
+                -ranks.get(str(r["Einheit_ID"]), 0),
+            ),
+        )
+        for part in eligible:
+            others = [
+                r for r in current if r["Einheit_ID"] != part["Einheit_ID"]
+            ]
+            z = float(part["Z_mm"])
+            tested = set()
+            for below in others:
+                if abs(
+                    float(below["Z_mm"]) + float(below["Höhe_mm"]) - z
+                ) > .2:
+                    continue
+                # Candidate sites are allowed on either lane. Actual
+                # bearing—not visual free space alone—determines validity.
+                for x, y in _positions_on_surface(
+                    part, below, others, width, end_x
+                ):
+                    key = (x, y)
+                    if key in tested:
+                        continue
+                    tested.add(key)
+                    if (
+                        abs(x - float(part["X_mm"])) < .1
+                        and abs(y - float(part["Y_mm"])) < .1
+                    ):
+                        continue
+                    proposed = dict(part, X_mm=x, Y_mm=y)
+                    if any(_collision(proposed, r) for r in others):
+                        continue
+                    if not _order_pair_ok(proposed, others, ranks):
+                        continue
+                    trial = others + [proposed]
+                    if any(
+                        _support_ratio(trial, r, deck, base_z) + 1e-6
+                        < required for r in trial
+                    ):
+                        continue
+                    deviation = _cog_deviation(trial, deck)
+                    if (
+                        deviation[0] > reference_deviation[0] + 75.
+                        or deviation[1] > reference_deviation[1] + 50.
+                    ):
+                        continue
+                    new_depths = _short_tower_depths(trial, limit)
+                    new_depth = max(new_depths.values(), default=0)
+                    # Two other three-high stacks may remain lower down:
+                    # removing *one* high top tower is still a visible,
+                    # worthwhile improvement, despite equal global depth.
+                    new_severity = (
+                        new_depth,
+                        sum(depth >= 3 for depth in new_depths.values()),
+                    )
+                    if new_severity >= old_severity:
+                        continue
+                    if (
+                        max(
+                            float(r["Z_mm"]) + float(r["Höhe_mm"])
+                            for r in trial
+                        ) > fixed_height + .1
+                    ):
+                        continue
+                    # The independent, existing order/safety validators
+                    # have veto power before any change is committed.
+                    df = pd.DataFrame(trial)
+                    if (
+                        not _respects_order(df, ranks)
+                        or not geometry(df, deck_frame).empty
+                        or not support_chain(df, deck_frame).empty
+                        or not physical(df).empty
+                    ):
+                        continue
+                    old_side = (
+                        float(part["Y_mm"]) + float(part["Breite_mm"])/2.
+                        >= width/2.
+                    )
+                    new_side = y + float(part["Breite_mm"])/2. >= width/2.
+                    score = (
+                        new_severity,
+                        _short_on_short_links(trial, limit),
+                        0 if old_side != new_side else 1,
+                        deviation[0] + deviation[1],
+                    )
+                    if best is None or score < best[0]:
+                        best = (score, trial)
+        if best is None:
+            break
+        current = best[1]
+        moves += 1
+    return (current, moves) if moves else (rows, 0)
+
+
 def _move_upper_items(rows, deck, ranks, *, geometry, support_chain, physical,
                       min_ratio, max_moves=28, max_trials_per_part=700):
     if not rows or any(str(r.get("Typ")) != "Bauteil" for r in rows):
@@ -702,6 +856,17 @@ def distribute_short_parts_on_lower_surfaces(
                 _short_on_short_links(c[0], short_limit),
             ),
         )
+        # Rebalance *on the same top plane* across left and right.
+        # This fills free supports that cannot be reached by the
+        # lower-Z-only repacker. Long bearers and bottom two rows stay put.
+        improved, lateral_moves = _fill_free_top_surfaces_across_lanes(
+            improved, deck, ranks,
+            geometry=geometry, support_chain=support_chain,
+            physical=physical,
+            min_ratio=max(.65, float(min_support_ratio)),
+            reference_rows=original_rows,
+        )
+        moves += lateral_moves
         max_after = max(
             float(r["Z_mm"])+float(r["Höhe_mm"])
             for r in improved
@@ -719,6 +884,7 @@ def distribute_short_parts_on_lower_surfaces(
                 "Höhe vorher mm": round(max_before, 1),
                 "Höhe nachher mm": round(max_after, 1),
                 "Neu verteilte kurze Elemente": moves,
+                "Seitlich umverteilte obere Elemente": lateral_moves,
                 "Zusätzliche Flächensuche": bool(extra_area_search),
                 "Max. kurzer Turm vorher":
                     _max_short_tower_depth(original_rows,short_limit),
