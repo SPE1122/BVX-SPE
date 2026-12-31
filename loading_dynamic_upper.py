@@ -875,6 +875,11 @@ def distribute_short_parts_on_lower_surfaces(
         # Rebalance *on the same top plane* across left and right.
         # This fills free supports that cannot be reached by the
         # lower-Z-only repacker. Long bearers and bottom two rows stay put.
+        before_lateral = {
+            str(row["Einheit_ID"]):
+                (float(row["X_mm"]), float(row["Y_mm"]), float(row["Z_mm"]))
+            for row in improved
+        }
         improved, lateral_moves = _fill_free_top_surfaces_across_lanes(
             improved, deck, ranks,
             geometry=geometry, support_chain=support_chain,
@@ -882,7 +887,22 @@ def distribute_short_parts_on_lower_surfaces(
             min_ratio=max(.65, float(min_support_ratio)),
             reference_rows=improved,
         )
-        moves += lateral_moves
+        # Preserve the successful side-to-side improvement while exploring
+        # further valid, physically supported free rectangles below it.
+        locked_ids = {
+            str(row["Einheit_ID"]) for row in improved
+            if before_lateral[str(row["Einheit_ID"])] != (
+                float(row["X_mm"]),float(row["Y_mm"]),float(row["Z_mm"])
+            )
+        }
+        from loading_dynamic_surface_fill import fill_lower_and_side_rectangles
+        improved, surface_moves = fill_lower_and_side_rectangles(
+            improved, deck, ranks,
+            geometry=geometry, support_chain=support_chain,
+            physical=physical, min_ratio=max(.65,float(min_support_ratio)),
+            locked_ids=locked_ids,
+        )
+        moves += lateral_moves + surface_moves
         max_after = max(
             float(r["Z_mm"])+float(r["Höhe_mm"])
             for r in improved
@@ -901,7 +921,14 @@ def distribute_short_parts_on_lower_surfaces(
                 "Höhe nachher mm": round(max_after, 1),
                 "Neu verteilte kurze Elemente": moves,
                 "Seitlich umverteilte obere Elemente": lateral_moves,
+                "Freie Rechteckflächen genutzt": surface_moves,
                 "Zusätzliche Flächensuche": bool(extra_area_search),
+                "Schwerpunkt Y vorher mm": round(
+                    _cog_deviation(original_rows,deck)[1],1
+                ),
+                "Schwerpunkt Y nachher mm": round(
+                    _cog_deviation(improved,deck)[1],1
+                ),
                 "Max. kurzer Turm vorher":
                     _max_short_tower_depth(original_rows,short_limit),
                 "Max. kurzer Turm nachher":
