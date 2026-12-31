@@ -285,3 +285,160 @@ def fill_lower_and_side_rectangles(
                 moved_ids.append(uid)
         current=chosen
     return (current,len(moved_ids)) if moved_ids else (rows,0)
+
+def slide_contiguous_upper_short_rows(
+    rows, deck, ranks, *, geometry, support_chain, physical,
+    min_ratio=.65, max_rounds=3, max_trials=100,
+):
+    """Shift an entire contiguous top row onto otherwise unused bearing.
+
+    A single upper element can move into the gap but merely leaves the
+    *same-size* gap behind. The meaningful improvement is a simultaneous
+    translation of the whole top row. The move is applied atomically
+    and checked against every original geometry, support and order veto.
+    """
+    if not rows or len(rows) < 4:
+        return rows, 0
+    if any(str(r.get("Typ")) != "Bauteil" for r in rows):
+        return rows, 0
+    if float(deck.get("Einlage_allgemein_mm", 0.) or 0.) > .01:
+        return rows, 0
+    current = [dict(r) for r in rows]
+    shortest = min(float(r["Länge_mm"]) for r in current)
+    longest = max(float(r["Länge_mm"]) for r in current)
+    if longest <= shortest * 1.4:
+        return rows, 0
+    short_limit = shortest * 1.7
+    base = float(deck.get("Kantholz_erste_Lage_mm", 0.) or 0.)
+    base_cutoff = base + min(float(r["Höhe_mm"]) for r in current)
+    min_ratio = max(float(min_ratio), .65, min(
+        _support_ratio(current, row, deck, base) for row in current
+    ))
+    deck_width = float(deck["Breite_mm"])
+    deck_end = (
+        float(deck["Länge_mm"])
+        + float(deck.get("Überhang_hinten_mm", 0.) or 0.)
+        + float(deck.get("Überhang_vorne_mm", 0.) or 0.)
+    )
+    original_height = max(
+        float(r["Z_mm"]) + float(r["Höhe_mm"]) for r in current
+    )
+    original_cog = _cog_deviation(current, deck)
+    frame = pd.DataFrame([deck])
+    moved_ids = set()
+
+    for _ in range(max_rounds):
+        groups = defaultdict(list)
+        for item in current:
+            if (float(item["Länge_mm"]) > short_limit+.01
+                    or float(item["Z_mm"]) <= base_cutoff+.1):
+                continue
+            # Only a top surface without dependent items may move.
+            others = [r for r in current if r["Einheit_ID"] != item["Einheit_ID"]]
+            if not _is_roof_piece(item, others):
+                continue
+            key = (
+                round(float(item["Z_mm"]),1),
+                round(float(item["Y_mm"]),1),
+                round(float(item["Breite_mm"]),1),
+                round(float(item["Höhe_mm"]),1),
+            )
+            groups[key].append(item)
+
+        old_score = _arrangement_score(current, short_limit, deck)
+        all_candidates = []
+        trials = 0
+        for parts in groups.values():
+            # Distinct adjacent, actual transport pieces form a movable
+            # row. A gap splits it into independent contiguous segments.
+            sorted_parts = sorted(parts, key=lambda r: float(r["X_mm"]))
+            runs = []
+            run = []
+            for part in sorted_parts:
+                if run and abs(
+                    float(part["X_mm"]) -
+                    (float(run[-1]["X_mm"]) + float(run[-1]["Länge_mm"]))
+                ) > 1.:
+                    runs.append(run)
+                    run = []
+                run.append(part)
+            if run:
+                runs.append(run)
+            for segment in runs:
+                if len(segment) < 2:
+                    continue
+                x0 = float(segment[0]["X_mm"])
+                x1 = float(segment[-1]["X_mm"]) + float(segment[-1]["Länge_mm"])
+                z0 = float(segment[0]["Z_mm"])
+                segment_ids = {str(p["Einheit_ID"]) for p in segment}
+                others = [
+                    r for r in current
+                    if str(r["Einheit_ID"]) not in segment_ids
+                ]
+                # At the same Z the real supporting surfaces determine
+                # horizontal anchors, e.g. x2100 instead of x3600.
+                supporting = [
+                    r for r in others
+                    if abs(float(r["Z_mm"]) + float(r["Höhe_mm"]) - z0) < .2
+                ]
+                shifts = set()
+                for lower in supporting:
+                    lowx = float(lower["X_mm"])
+                    highx = lowx + float(lower["Länge_mm"])
+                    shifts.add(round(lowx-x0,1))
+                    shifts.add(round(highx-x1,1))
+                # Adjacent unit shifts are useful when supports are
+                # continuous, not only when they start at the same X.
+                for item in segment:
+                    shifts.add(round(-float(item["Länge_mm"]),1))
+                    shifts.add(round(float(item["Länge_mm"]),1))
+                for dx in sorted(shifts):
+                    if abs(dx) < .1 or x0+dx < -.01 or x1+dx > deck_end+.01:
+                        continue
+                    if trials >= max_trials:
+                        break
+                    trials += 1
+                    proposed = [
+                        dict(p, X_mm=round(float(p["X_mm"])+dx,1))
+                        for p in segment
+                    ]
+                    if any(
+                        _collision(p, other)
+                        for p in proposed for other in others
+                    ):
+                        continue
+                    if any(
+                        not _order_pair_ok(p, others, ranks)
+                        for p in proposed
+                    ):
+                        continue
+                    trial = others + proposed
+                    if not _cog_bounded(trial,original_cog,deck):
+                        continue
+                    if max(
+                        float(r["Z_mm"])+float(r["Höhe_mm"]) for r in trial
+                    ) > original_height+.1:
+                        continue
+                    if any(
+                        _support_ratio(trial,r,deck,base)+1e-6 < min_ratio
+                        for r in trial
+                    ):
+                        continue
+                    score = _arrangement_score(trial,short_limit,deck)
+                    if score >= old_score:
+                        continue
+                    df = pd.DataFrame(trial)
+                    if (
+                        not _respects_order(df,ranks)
+                        or not geometry(df,frame).empty
+                        or not support_chain(df,frame).empty
+                        or not physical(df).empty
+                    ):
+                        continue
+                    all_candidates.append((score,trial,segment_ids))
+        if not all_candidates:
+            break
+        _, best, changed = min(all_candidates, key=lambda item:item[0])
+        moved_ids.update(changed)
+        current = best
+    return (current,len(moved_ids)) if moved_ids else (rows,0)
