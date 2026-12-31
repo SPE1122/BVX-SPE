@@ -1,0 +1,120 @@
+"""Latest uploaded LKW-solo 36-part reference: real free-rectangle search.
+
+Each original X/Y/Z row comes from the user's diagnostic zip, stripped of
+names, content and project IDs. This tests true geometry and the mandatory
+validators, rather than a hand-drawn rectangle on a 3D screenshot.
+"""
+import base64
+import json
+import unittest
+import zlib
+
+import pandas as pd
+import verladeplanung_entwicklung as app
+from loading_dynamic_surface_fill import (
+    fill_lower_and_side_rectangles, _cog_bounded,
+    _arrangement_score,
+)
+from loading_hybrid_compact import _cog_deviation, _support_ratio
+from loading_shelf_search import _respects_order
+
+_PAYLOAD="eNqd1VuuwyAMBNC99BtFHhsMLOCuour+t3GHojyIVIXkq1GUE8Aep+/360/E/BXMA5LIIgHQJYXSLs2Bdkc0tZ9+z2wBPqHLRJk2aX6DRtIYkvbn7ixqlLbJW4sqqY6Lqs9RkOK06qwVWhkLPEm1voJWmi/9PhVjuyzSX6b95yuLx0VWWAjLAF2nYCbMAywyBRkj9QHWMgWZIk0DBHxKsimKrbC9pmNl1XZqtS45rpZNUTnZXttLC3YF9WR7ea8tG4Nysr3C15a9QT7ZWubOy+yrhmyqe4D7edf3HVMIK4uV1XLklCNXnlgOusaQ/dBdm6NgouD70Vz2aGw1OJwX7oukFTNV4JzhEeamEYPj56Z/U9YKFqI/oGwRlJ+ZB5STAE7Ck1U5CJAtGMcwX1rhINQtF/co56Ccezu5ZeEc5L21+ZZlqHyMY5rcMROVxkzMSsYpjpGYla2vp970j8U1bQO/9ybfoe0vdszh5X4//7YQnms="
+
+
+def recent_36():
+    records=json.loads(zlib.decompress(base64.b64decode(_PAYLOAD)).decode())
+    rows=[]
+    for id_,rank,x,y,z,l,w,h,weight in records:
+        rows.append(dict(
+            Einheit_ID=str(id_),Typ="Bauteil",Bauteile=str(id_),
+            Logische_Reihenfolge_im_Block=int(rank),Pritsche="F01 LKW",
+            Fuhre_Nr=1,Fuhrenoption="LKW solo",Pritschenname="LKW",
+            X_mm=float(x),Y_mm=float(y),Z_mm=float(z),
+            Länge_mm=float(l),Breite_mm=float(w),
+            Höhe_mm=float(h),Gewicht_kg=float(weight)
+        ))
+    deck=pd.Series({
+        "Pritsche":"F01 LKW", "Fuhre_Nr":1,"Fuhrenoption":"LKW solo",
+        "Pritschenname":"LKW", "Länge_mm":7600., "Breite_mm":2500.,
+        "Max_Höhe_mm":2800., "Max_Gewicht_kg":15000.,
+        "Eigengewicht_Pritsche_kg":1000.,
+        "Überhang_hinten_mm":1500., "Überhang_vorne_mm":0.,
+        "Kantholz_erste_Lage_mm":80.,
+        "Einlage_zwischen_Lagen_mm":40., "Einlage_allgemein_mm":0.,
+        "Mindest_Stützbreite_%":35.,
+        "Max_freier_Überhang_Länge_%":0.,
+        "Max_freier_Überhang_seitlich_%":0.,
+        "Auflager_bei_Verladeplanung_beruecksichtigen":True,
+        "Auflager_Strenge":"Nur notwendige Auflager",
+        "Runge_aktiv":False,
+    })
+    return rows,deck
+
+
+class RectangularAreaFillingTests(unittest.TestCase):
+    def test_real_36_positions_fill_empty_bearing_without_safety_regression(self):
+        rows,deck=recent_36()
+        ranks={r["Einheit_ID"]:-r["Logische_Reihenfolge_im_Block"] for r in rows}
+        self.assertEqual(len(rows),36)
+        before_score=_arrangement_score(rows,2550.,deck)
+        before_cog=_cog_deviation(rows,deck)
+        new,count=fill_lower_and_side_rectangles(
+            rows,deck,ranks,
+            geometry=app.find_geometry_conflicts,
+            support_chain=app._pinned_manual_support_chain_issues,
+            physical=app._pinned_manual_physical_conflicts,
+            min_ratio=.65,
+        )
+        after_score=_arrangement_score(new,2550.,deck)
+        after_cog=_cog_deviation(new,deck)
+        print("REAL 36 free rectangle moves:",count,
+              "old score",before_score,
+              "new score",after_score,
+              "cog",before_cog,"->",after_cog)
+        self.assertEqual(len(new),36)
+        self.assertGreater(count,0,"No real upper free rectangle used")
+        self.assertLess(after_score,before_score)
+        self.assertEqual(
+            sorted(r["Einheit_ID"] for r in rows),
+            sorted(r["Einheit_ID"] for r in new)
+        )
+        self.assertLessEqual(
+            max(r["Z_mm"]+r["Höhe_mm"] for r in new),
+            max(r["Z_mm"]+r["Höhe_mm"] for r in rows)+.1
+        )
+        self.assertTrue(_cog_bounded(new,before_cog,deck))
+        self.assertTrue(_respects_order(pd.DataFrame(new),ranks))
+        self.assertTrue(app.find_geometry_conflicts(
+            pd.DataFrame(new),pd.DataFrame([deck])).empty)
+        self.assertTrue(app._pinned_manual_support_chain_issues(
+            pd.DataFrame(new),pd.DataFrame([deck])).empty)
+        self.assertTrue(app._pinned_manual_physical_conflicts(
+            pd.DataFrame(new)).empty)
+        minimum=min(_support_ratio(rows,r,deck,80.) for r in rows)
+        self.assertGreaterEqual(
+            min(_support_ratio(new,r,deck,80.) for r in new)+1e-6,
+            max(.65,minimum)
+        )
+        by_id={r["Einheit_ID"]:r for r in new}
+        for old in rows:
+            if old["Länge_mm"]>=3000. or old["Z_mm"]<=260.1:
+                b=by_id[old["Einheit_ID"]]
+                self.assertEqual(
+                    tuple(b[k] for k in ("X_mm","Y_mm","Z_mm")),
+                    tuple(old[k] for k in ("X_mm","Y_mm","Z_mm"))
+                )
+
+    def test_more_center_freedom_but_never_cross_new_warning_limit(self):
+        rows,deck=recent_36()
+        ref=(280.,133.)
+        self.assertTrue(_cog_bounded(rows,ref,deck))
+        # Generic warn thresholds are 760 mm longitudinal, 250 mm lateral.
+        far=dict(rows[0]); far["Gewicht_kg"]=50000.
+        far["Y_mm"]=float(deck["Breite_mm"])-float(far["Breite_mm"])
+        unsafe=[far]+[dict(r) for r in rows[1:]]
+        # The COG gate should never turn a new warning into an acceptance.
+        self.assertFalse(_cog_bounded(unsafe,ref,deck))
+
+
+if __name__=="__main__":
+    unittest.main()
