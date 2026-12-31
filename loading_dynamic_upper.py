@@ -189,7 +189,7 @@ def _balance_upper_group(rows, mobile_ids, deck, ranks, *,
 
 
 def _rebuild_upper_layer(rows, deck, ranks, *, geometry, support_chain,
-                         physical, min_ratio, max_attempts=450):
+                         physical, min_ratio, max_attempts=450, extra_area_search=False):
     """Rebuild ALL movable short upper pieces in bottom-to-top load order.
 
     This is a single transaction, not a series of locally accepted edits:
@@ -256,8 +256,12 @@ def _rebuild_upper_layer(rows, deck, ranks, *, geometry, support_chain,
     frame=pd.DataFrame([deck])
     best_full=None
 
-    # Deterministic independent directions avoid local one-sided towers.
-    for strategy in ("spread","spread_right","low","balanced"):
+    # Weitere freie X/Y-Flächensuche nur wenn die Zusatzoption aktiv ist.
+    # Die bisherigen vier Suchrichtungen bleiben unverändert.
+    strategies = ["spread", "spread_right", "low", "balanced"]
+    if extra_area_search:
+        strategies.extend(("spread_left", "spread_back", "min_tower"))
+    for strategy in strategies:
         placed=[dict(r) for r in fixed]
         successful=True
         for part in mobile:
@@ -331,6 +335,12 @@ def _rebuild_upper_layer(rows, deck, ranks, *, geometry, support_chain,
                     # adjacent X intervals, instead of always the same tower.
                     if strategy=="spread_right":
                         score=(short_bearing,z,-x,abs((y+width/2.)-deck_width/2.))
+                    elif strategy=="spread_left":
+                        score=(short_bearing,z,y,x)
+                    elif strategy=="spread_back":
+                        score=(short_bearing,z,-y,-x)
+                    elif strategy=="min_tower":
+                        score=(short_bearing,z,abs(y+width/2.-deck_width/2.),abs(x+length/2.-deck_end/2.))
                     elif strategy=="balanced":
                         score=(short_bearing,z,abs(x+length/2.-deck_end/2.),abs(y+width/2.-deck_width/2.))
                     elif strategy=="low":
@@ -374,7 +384,12 @@ def _rebuild_upper_layer(rows, deck, ranks, *, geometry, support_chain,
                 or not support_chain(full,frame).empty
                 or not physical(full).empty):
             continue
-        score=(new_height,new_links,dx+dy)
+        # Bei aktivierter Flächensuche zählt die Reduktion von
+        # Kurzbauteil-Türmen vor dem letzten Höhenmillimeter. Höher
+        # als der sichere Ausgangsplan darf das Ergebnis nie werden.
+        score=(new_links,new_height,dx+dy) if extra_area_search else (
+            new_height,new_links,dx+dy
+        )
         if best_full is None or score<best_full[0]:
             best_full=(score,placed)
     return (best_full[1],len(mobile)) if best_full else (rows,0)
@@ -521,6 +536,7 @@ def distribute_short_parts_on_lower_surfaces(
     placements, platforms, units, *,
     geometry, support_chain, physical, recompute_summary,
     min_support_ratio=.65,
+    extra_area_search=False,
 ):
     """Run once after the dynamic trip/block solver, not during candidate search.
 
@@ -564,6 +580,7 @@ def distribute_short_parts_on_lower_surfaces(
             original_rows, deck, ranks,
             geometry=geometry, support_chain=support_chain, physical=physical,
             min_ratio=max(.65, float(min_support_ratio)),
+            extra_area_search=bool(extra_area_search),
         )
         greedy_rows, greedy_moves = _move_upper_items(
             original_rows, deck, ranks,
@@ -586,16 +603,23 @@ def distribute_short_parts_on_lower_surfaces(
                 float(r["Z_mm"])+float(r["Höhe_mm"]) for r in rows_candidate
             )
             links_candidate = _short_on_short_links(rows_candidate, short_limit)
-            if height_candidate <= original_height + .1 and (
-                height_candidate < original_height - .5
-                or links_candidate < original_links
-            ):
+            if (height_candidate <= original_height + .1
+                    and (not extra_area_search or links_candidate <= original_links)
+                    and (
+                        height_candidate < original_height - .5
+                        or links_candidate < original_links
+                    )):
                 choices.append((rows_candidate, count))
         improved, moves = min(
             choices,
             key=lambda c:(
-                max(float(r["Z_mm"])+float(r["Höhe_mm"]) for r in c[0]),
-                _short_on_short_links(c[0], short_limit),
+                (
+                    _short_on_short_links(c[0], short_limit),
+                    max(float(r["Z_mm"])+float(r["Höhe_mm"]) for r in c[0]),
+                ) if extra_area_search else (
+                    max(float(r["Z_mm"])+float(r["Höhe_mm"]) for r in c[0]),
+                    _short_on_short_links(c[0], short_limit),
+                )
             ),
         )
         max_after = max(
@@ -615,6 +639,7 @@ def distribute_short_parts_on_lower_surfaces(
                 "Höhe vorher mm": round(max_before, 1),
                 "Höhe nachher mm": round(max_after, 1),
                 "Neu verteilte kurze Elemente": moves,
+                "Zusätzliche Flächensuche": bool(extra_area_search),
                 "Kurzbauteil-Stapelkontakte vorher":
                     _short_on_short_links(original_rows,short_limit),
                 "Kurzbauteil-Stapelkontakte nachher":
