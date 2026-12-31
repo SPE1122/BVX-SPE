@@ -939,6 +939,17 @@ def distribute_short_parts_on_lower_surfaces(
             physical=physical, min_ratio=max(.65,float(min_support_ratio)),
             locked_ids=locked_ids,
         )
+        # Unlike the previous lexicographic tower-count preference, this
+        # pass may put a short roof on an existing two-short stack to
+        # achieve a much lower actual Z without exceeding three short
+        # elements. It runs BEFORE a collective top-row slide so that a
+        # roof occupying the destination can first move out safely.
+        from loading_dynamic_surface_fill import lower_short_roof_parts_on_real_bearing
+        improved, lowered_roofs = lower_short_roof_parts_on_real_bearing(
+            improved, deck, ranks,
+            geometry=geometry, support_chain=support_chain,
+            physical=physical, min_ratio=max(.65,float(min_support_ratio)),
+        )
         # A whole contiguous row must move simultaneously: shifting only
         # one top short part merely moves its gap to a different X slot.
         from loading_dynamic_surface_fill import slide_contiguous_upper_short_rows
@@ -947,7 +958,7 @@ def distribute_short_parts_on_lower_surfaces(
             geometry=geometry, support_chain=support_chain,
             physical=physical, min_ratio=max(.65,float(min_support_ratio)),
         )
-        moves += lateral_moves + surface_moves + row_moves
+        moves += lateral_moves + surface_moves + lowered_roofs + row_moves
         max_after = max(
             float(r["Z_mm"])+float(r["Höhe_mm"])
             for r in improved
@@ -967,6 +978,7 @@ def distribute_short_parts_on_lower_surfaces(
                 "Neu verteilte kurze Elemente": moves,
                 "Seitlich umverteilte obere Elemente": lateral_moves,
                 "Freie Rechteckflächen genutzt": surface_moves,
+                "Gezielt tiefer platzierte kurze Elemente": lowered_roofs,
                 "Gemeinsam verschobene obere Reihen-Elemente": row_moves,
                 "Zusätzliche Flächensuche": bool(extra_area_search),
                 "Schwerpunkt Y vorher mm": round(
