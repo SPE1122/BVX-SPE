@@ -17300,6 +17300,53 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
             with col4:
                 st.plotly_chart(draw_loading_view(display_placements_df, platforms_used_df, selected_platform, 'front'), use_container_width=True, key=f'ansicht_front_{selected_platform}')
 
+            # Eigene drehbare 3D-Verladung direkt aus denselben realen
+            # Positionen wie PDF und Diagnose, nicht aus einer Attrappe.
+            with st.expander(
+                '3D-Verladung – X/Y/Z, vorne/hinten und Überhang',
+                expanded=False,
+            ):
+                from loading_3d_viewer import (
+                    make_loading_3d_figure, overhang_dimensions,
+                )
+                selected_row = platforms_used_df.loc[
+                    platforms_used_df['Pritsche'].astype(str).eq(str(selected_platform))
+                ].iloc[0]
+                actual_rows = display_placements_df.loc[
+                    display_placements_df['Pritsche'].astype(str).eq(str(selected_platform))
+                ].copy()
+                dimensions = overhang_dimensions(actual_rows, selected_row)
+                st.caption(
+                    'Nullpunkt X=0 am hinteren Pritschenende, '
+                    'X positiv nach vorne. Hinten liegt Überhang bei X<0; '
+                    'vorne bei X über der Pritschenlänge. '
+                    'Mit der Maus drehen/zoomen und die Bauteile anklicken.'
+                )
+                cm1, cm2, cm3 = st.columns(3)
+                cm1.metric('Pritschenlänge', f"{dimensions['deck_length_mm']:.0f} mm")
+                cm2.metric(
+                    'Tatsächlicher Überhang hinten',
+                    f"{dimensions['rear_overhang_mm']:.0f} mm",
+                )
+                cm3.metric(
+                    'Tatsächlicher Überhang vorne',
+                    f"{dimensions['front_overhang_mm']:.0f} mm",
+                )
+                viewer = make_loading_3d_figure(actual_rows, selected_row)
+                st.plotly_chart(
+                    viewer, use_container_width=True,
+                    key=f'ansicht_3d_{selected_platform}',
+                )
+                st.download_button(
+                    '3D-Verladung als interaktive HTML-Datei speichern',
+                    data=viewer.to_html(
+                        full_html=True, include_plotlyjs=True
+                    ).encode('utf-8'),
+                    file_name='Verladung_3D_Koordinaten.html',
+                    mime='text/html',
+                    key=f'ansicht_3d_download_{selected_platform}',
+                )
+
     with tab7:
         if 'bsd_header_df' not in locals() or 'bsd_matrix_df' not in locals():
             bsd_header_df, bsd_matrix_df = create_all_bsd_matrices(
