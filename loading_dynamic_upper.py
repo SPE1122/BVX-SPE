@@ -522,6 +522,8 @@ def _fill_free_top_surfaces_across_lanes(
     for _ in range(max_moves):
         old_depths = _short_tower_depths(current, limit)
         old_max_depth = max(old_depths.values(), default=0)
+        old_tall_count = sum(depth >= 3 for depth in old_depths.values())
+        old_severity = (old_max_depth, old_tall_count)
         if old_max_depth <= 2:
             break
         best = None
@@ -581,8 +583,16 @@ def _fill_free_top_surfaces_across_lanes(
                         or deviation[1] > reference_deviation[1] + 50.
                     ):
                         continue
-                    new_depth = _max_short_tower_depth(trial, limit)
-                    if new_depth >= old_max_depth:
+                    new_depths = _short_tower_depths(trial, limit)
+                    new_depth = max(new_depths.values(), default=0)
+                    # Two other three-high stacks may remain lower down:
+                    # removing *one* high top tower is still a visible,
+                    # worthwhile improvement, despite equal global depth.
+                    new_severity = (
+                        new_depth,
+                        sum(depth >= 3 for depth in new_depths.values()),
+                    )
+                    if new_severity >= old_severity:
                         continue
                     if (
                         max(
@@ -607,7 +617,7 @@ def _fill_free_top_surfaces_across_lanes(
                     )
                     new_side = y + float(part["Breite_mm"])/2. >= width/2.
                     score = (
-                        new_depth,
+                        new_severity,
                         _short_on_short_links(trial, limit),
                         0 if old_side != new_side else 1,
                         deviation[0] + deviation[1],
