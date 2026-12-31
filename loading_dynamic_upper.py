@@ -159,8 +159,10 @@ def _balance_upper_group(rows, mobile_ids, deck, ranks, *,
     acceptable. This optional pass reduces that shift without creating any
     new short-on-short tower links or raising the overall height.
     """
-    allowed_x=original_deviation[0]+75.
-    allowed_y=original_deviation[1]+50.
+    # These are only the EXISTING generic COG warning lines, not
+    # vehicle certification. Within them, compact layering takes priority.
+    allowed_x=max(original_deviation[0],250.,float(deck["Länge_mm"])*.10)
+    allowed_y=max(original_deviation[1],100.,float(deck["Breite_mm"])*.10)
     placed=[dict(r) for r in rows]
     width=float(deck["Breite_mm"])
     end=(float(deck["Länge_mm"])
@@ -300,6 +302,8 @@ def _rebuild_upper_layer(rows, deck, ranks, *, geometry, support_chain,
     initial_min=min(_support_ratio(original,r,deck,base_z) for r in original)
     required=max(.65,float(min_ratio),initial_min)
     original_cog=_cog_deviation(original,deck)
+    warning_cog_x=max(original_cog[0],250.,float(deck["Länge_mm"])*.10)
+    warning_cog_y=max(original_cog[1],100.,float(deck["Breite_mm"])*.10)
     frame=pd.DataFrame([deck])
     best_full=None
 
@@ -322,6 +326,11 @@ def _rebuild_upper_layer(rows, deck, ranks, *, geometry, support_chain,
     runs.extend((
         ("depth_spread", priority_mobile),
         ("depth_right", priority_mobile),
+        # Re-plan the whole short top group across both width lanes,
+        # favoring bearing planes and contiguous X rows over a
+        # mathematically exact center of gravity.
+        ("area_flat", mobile),
+        ("area_flat_right", priority_mobile),
     ))
     if extra_area_search:
         runs.extend((strategy, priority_mobile) for strategy in (
@@ -401,7 +410,9 @@ def _rebuild_upper_layer(rows, deck, ranks, *, geometry, support_chain,
                     # Whole-layer selection: first use a real long carrier,
                     # then the lowest feasible support plane and free
                     # adjacent X intervals, instead of always the same tower.
-                    if strategy in ("depth_spread", "depth_right"):
+                    if strategy in (
+                        "depth_spread","depth_right","area_flat","area_flat_right"
+                    ):
                         lower_short_depth = max((
                             supporting_depths.get(str(r["Einheit_ID"]), 1)
                             for r in placed
@@ -413,8 +424,23 @@ def _rebuild_upper_layer(rows, deck, ranks, *, geometry, support_chain,
                         # Minimize the tallest short tower first; fill
                         # unused physical surfaces across BOTH sides.
                         # The deterministic seed only breaks genuine ties.
-                        score=(lower_short_depth+1, short_bearing, z,
-                               -x if strategy == "depth_right" else rng.random())
+                        if strategy in ("area_flat","area_flat_right"):
+                            # Contiguous 1.5m slots on the same bearing
+                            # level get priority; then choose the lowest
+                            # layer with a shallow supporting tower.
+                            x_edge_cost = min(
+                                abs(x-(float(r["X_mm"])+float(r["Länge_mm"])))
+                                for r in placed
+                                if abs(float(r["Z_mm"])-z)<.2
+                            ) if any(abs(float(r["Z_mm"])-z)<.2 for r in placed) else 0.
+                            score=(
+                                lower_short_depth+1,z,short_bearing,
+                                x_edge_cost,
+                                -x if strategy=="area_flat_right" else x,
+                            )
+                        else:
+                            score=(lower_short_depth+1, short_bearing, z,
+                                   -x if strategy == "depth_right" else rng.random())
                     elif strategy=="spread_right":
                         score=(short_bearing,z,-x,abs((y+width/2.)-deck_width/2.))
                     elif strategy=="spread_left":
@@ -446,16 +472,16 @@ def _rebuild_upper_layer(rows, deck, ranks, *, geometry, support_chain,
                     new_links>=before_links and new_height>=before_height-.5)):
             continue
         dx,dy=_cog_deviation(placed,deck)
-        if dx>original_cog[0]+75. or dy>original_cog[1]+50.:
-            # Preserve the original center-of-gravity tolerance while
-            # allowing broad upper layouts that need a small X/Y rebalance.
+        if dx>warning_cog_x or dy>warning_cog_y:
+            # The existing center warning thresholds are the upper search
+            # bound; a tiny 50mm departure may not block a better stack.
             placed=_balance_upper_group(
                 placed,mobile_ids,deck,ranks,
                 short_limit=short_limit,min_ratio=required,base_z=base_z,
                 original_deviation=original_cog,max_height=before_height,
             )
             dx,dy=_cog_deviation(placed,deck)
-            if dx>original_cog[0]+75. or dy>original_cog[1]+50.:
+            if dx>warning_cog_x or dy>warning_cog_y:
                 continue
         new_height=max(float(r["Z_mm"])+float(r["Höhe_mm"]) for r in placed)
         new_links=_short_on_short_links(placed,short_limit)
@@ -471,7 +497,9 @@ def _rebuild_upper_layer(rows, deck, ranks, *, geometry, support_chain,
         # Bei aktivierter Flächensuche zählt die Reduktion von
         # Kurzbauteil-Türmen vor dem letzten Höhenmillimeter. Höher
         # als der sichere Ausgangsplan darf das Ergebnis nie werden.
-        score=(new_depth,new_height,new_links,dx+dy)
+        from loading_dynamic_surface_fill import _short_group_gap_metric
+        gap_metric=_short_group_gap_metric(placed,short_limit,deck)
+        score=(new_depth,new_height,new_links,gap_metric,dx+dy)
         if best_full is None or score<best_full[0]:
             best_full=(score,placed)
     return (best_full[1],len(mobile)) if best_full else (rows,0)
@@ -846,6 +874,8 @@ def distribute_short_parts_on_lower_surfaces(
         )
         original_links = _short_on_short_links(original_rows, short_limit)
         original_depth = _max_short_tower_depth(original_rows, short_limit)
+        from loading_dynamic_surface_fill import _short_group_gap_metric
+        original_gap=_short_group_gap_metric(original_rows,short_limit,deck)
         choices = [(original_rows, 0)]
         for rows_candidate, count in (
             (group_rows, group_moves), (greedy_rows, greedy_moves)
@@ -857,11 +887,17 @@ def distribute_short_parts_on_lower_surfaces(
             )
             links_candidate = _short_on_short_links(rows_candidate, short_limit)
             depth_candidate = _max_short_tower_depth(rows_candidate, short_limit)
+            gap_candidate = _short_group_gap_metric(
+                rows_candidate,short_limit,deck
+            )
             if (height_candidate <= original_height + .1
+                    and depth_candidate <= original_depth
                     and (
                         height_candidate < original_height - .5
                         or depth_candidate < original_depth
                         or links_candidate < original_links
+                        or (links_candidate <= original_links
+                            and gap_candidate + 1. < original_gap)
                     )):
                 choices.append((rows_candidate, count))
         improved, moves = min(
@@ -870,11 +906,17 @@ def distribute_short_parts_on_lower_surfaces(
                 _max_short_tower_depth(c[0], short_limit),
                 max(float(r["Z_mm"])+float(r["Höhe_mm"]) for r in c[0]),
                 _short_on_short_links(c[0], short_limit),
+                _short_group_gap_metric(c[0], short_limit,deck),
             ),
         )
         # Rebalance *on the same top plane* across left and right.
         # This fills free supports that cannot be reached by the
         # lower-Z-only repacker. Long bearers and bottom two rows stay put.
+        before_lateral = {
+            str(row["Einheit_ID"]):
+                (float(row["X_mm"]), float(row["Y_mm"]), float(row["Z_mm"]))
+            for row in improved
+        }
         improved, lateral_moves = _fill_free_top_surfaces_across_lanes(
             improved, deck, ranks,
             geometry=geometry, support_chain=support_chain,
@@ -882,7 +924,22 @@ def distribute_short_parts_on_lower_surfaces(
             min_ratio=max(.65, float(min_support_ratio)),
             reference_rows=improved,
         )
-        moves += lateral_moves
+        # Preserve the successful side-to-side improvement while exploring
+        # further valid, physically supported free rectangles below it.
+        locked_ids = {
+            str(row["Einheit_ID"]) for row in improved
+            if before_lateral[str(row["Einheit_ID"])] != (
+                float(row["X_mm"]),float(row["Y_mm"]),float(row["Z_mm"])
+            )
+        }
+        from loading_dynamic_surface_fill import fill_lower_and_side_rectangles
+        improved, surface_moves = fill_lower_and_side_rectangles(
+            improved, deck, ranks,
+            geometry=geometry, support_chain=support_chain,
+            physical=physical, min_ratio=max(.65,float(min_support_ratio)),
+            locked_ids=locked_ids,
+        )
+        moves += lateral_moves + surface_moves
         max_after = max(
             float(r["Z_mm"])+float(r["Höhe_mm"])
             for r in improved
@@ -901,7 +958,14 @@ def distribute_short_parts_on_lower_surfaces(
                 "Höhe nachher mm": round(max_after, 1),
                 "Neu verteilte kurze Elemente": moves,
                 "Seitlich umverteilte obere Elemente": lateral_moves,
+                "Freie Rechteckflächen genutzt": surface_moves,
                 "Zusätzliche Flächensuche": bool(extra_area_search),
+                "Schwerpunkt Y vorher mm": round(
+                    _cog_deviation(original_rows,deck)[1],1
+                ),
+                "Schwerpunkt Y nachher mm": round(
+                    _cog_deviation(improved,deck)[1],1
+                ),
                 "Max. kurzer Turm vorher":
                     _max_short_tower_depth(original_rows,short_limit),
                 "Max. kurzer Turm nachher":
