@@ -510,7 +510,23 @@ def _fill_free_top_surfaces_across_lanes(
         + float(deck.get("Überhang_hinten_mm", 0.) or 0.)
         + float(deck.get("Überhang_vorne_mm", 0.) or 0.)
     )
-    reference_deviation = _cog_deviation(reference, deck)
+    # Each stage must be judged against the most recently accepted,
+    # fully validated layout. Referencing the pre-compaction 2240-mm
+    # layout blocks a harmless sideways fill after 1700-mm compaction.
+    # At the same time, never cross the unchanged warning limits of the
+    # platform (10% of physical deck size, or 100/250 mm respectively).
+    # This is a conservative search acceptance rule, NOT a transport proof.
+    reference_deviation = _cog_deviation(current, deck)
+    warning_limit_x = max(250., float(deck["Länge_mm"])*.10)
+    warning_limit_y = max(100., width*.10)
+    allowed_cog_x = min(
+        reference_deviation[0] + 75.,
+        max(reference_deviation[0], warning_limit_x),
+    )
+    allowed_cog_y = min(
+        reference_deviation[1] + 50.,
+        max(reference_deviation[1], warning_limit_y),
+    )
     required = max(
         .65, float(min_ratio),
         min(_support_ratio(reference, r, deck, base_z) for r in reference),
@@ -579,8 +595,8 @@ def _fill_free_top_surfaces_across_lanes(
                         continue
                     deviation = _cog_deviation(trial, deck)
                     if (
-                        deviation[0] > reference_deviation[0] + 75.
-                        or deviation[1] > reference_deviation[1] + 50.
+                        deviation[0] > allowed_cog_x + .001
+                        or deviation[1] > allowed_cog_y + .001
                     ):
                         continue
                     new_depths = _short_tower_depths(trial, limit)
@@ -864,7 +880,7 @@ def distribute_short_parts_on_lower_surfaces(
             geometry=geometry, support_chain=support_chain,
             physical=physical,
             min_ratio=max(.65, float(min_support_ratio)),
-            reference_rows=original_rows,
+            reference_rows=improved,
         )
         moves += lateral_moves
         max_after = max(

@@ -1,0 +1,85 @@
+"""Regression: side-fill must survive the COMPLETE 36-unit loading pipeline.
+
+A standalone direct placement test passed in PR #30, but a real Streamlit
+diagnostic from commit 8aa6d18 confirmed the actual output was byte-for-byte
+unchanged. This compares both full app paths, and exercises the real center
+of gravity limit instead of mocking the safety validation.
+"""
+import unittest
+from unittest.mock import patch
+
+import pandas as pd
+import verladeplanung_entwicklung as app
+from loading_dynamic_upper import (
+    _max_short_tower_depth, _short_tower_depths,
+)
+from test_dynamic_layerwise_36 import _plan
+
+
+class RealPipelineLateralTest(unittest.TestCase):
+    def test_full_36_unit_plan_shows_lateral_move_to_left_top(self):
+        # Reproduce the previous production output exactly: same dynamic
+        # candidate, same compacting, but without the new lateral stage.
+        with patch(
+            "loading_dynamic_upper._fill_free_top_surfaces_across_lanes",
+            side_effect=lambda rows, deck, ranks, **k: (rows, 0),
+        ):
+            before, _, before_decks, before_trips, before_units = _plan()
+        after, _, decks, trips, units = _plan()
+
+        first = before.set_index("Einheit_ID")
+        final = after.set_index("Einheit_ID")
+        moved = (
+            first[["X_mm","Y_mm","Z_mm"]].round(1)
+            != final[["X_mm","Y_mm","Z_mm"]].round(1)
+        ).any(axis=1)
+        report = after.attrs.get("dynamic_layered_report", [])
+        print("FULL 36 PIPELINE lateral moved", int(moved.sum()),
+              "report", report)
+        self.assertEqual(len(before),36)
+        self.assertEqual(len(after),36)
+        self.assertTrue(report)
+        self.assertGreater(
+            int(report[0]["Seitlich umverteilte obere Elemente"]), 0,
+            "Standalone left move works but not in the full plan",
+        )
+        self.assertGreater(int(moved.sum()),0)
+        self.assertGreater(float(first.loc["E0003","Y_mm"]),1000.)
+        self.assertLess(float(final.loc["E0003","Y_mm"]),100.)
+        self.assertEqual(
+            sorted(before.Einheit_ID.astype(str)),
+            sorted(after.Einheit_ID.astype(str)),
+        )
+        self.assertEqual(len(decks),len(before_decks))
+        self.assertEqual(len(trips),len(before_trips))
+        self.assertLessEqual(
+            float((after.Z_mm+after["Höhe_mm"]).max()),
+            float((before.Z_mm+before["Höhe_mm"]).max())+.1,
+        )
+        for _, old in before.iterrows():
+            if old["Länge_mm"] > 2550. or old["Z_mm"] <= 260.1:
+                newer = final.loc[old["Einheit_ID"]]
+                self.assertEqual(
+                    tuple(float(newer[k]) for k in ("X_mm","Y_mm","Z_mm")),
+                    tuple(float(old[k]) for k in ("X_mm","Y_mm","Z_mm")),
+                )
+        self.assertTrue(app.find_geometry_conflicts(after,decks).empty)
+        self.assertTrue(app._pinned_manual_support_chain_issues(after,decks).empty)
+        self.assertTrue(app._pinned_manual_physical_conflicts(after).empty)
+        # The real UI warns above 10% of deck width, or 100mm minimum;
+        # do not create a new centerline warning as a result of side fill.
+        deck = decks.iloc[0]
+        y_mid = float(deck["Breite_mm"]) / 2.
+        total_weight = float(after["Gewicht_kg"].sum())
+        y_cog = float(
+            ((after["Y_mm"]+after["Breite_mm"]/2.)*
+             after["Gewicht_kg"]).sum()/total_weight
+        )
+        self.assertLessEqual(
+            abs(y_cog-y_mid),
+            max(100.,float(deck["Breite_mm"])*.1)+1.,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
