@@ -44,13 +44,13 @@ def current_user_case():
         Überhang_hinten_mm=2000., Überhang_vorne_mm=0.,
         Kantholz_erste_Lage_mm=80.,
         Einlage_zwischen_Lagen_mm=40., Einlage_allgemein_mm=0.,
-        Mindest_Stützbreite_%=35.,
-        Max_freier_Überhang_Länge_%=0.,
-        Max_freier_Überhang_seitlich_%=0.,
         Auflager_bei_Verladeplanung_beruecksichtigen=True,
         Auflager_Strenge="Nur notwendige Auflager",
         Runge_aktiv=False,
     ))
+    deck["Mindest_Stützbreite_%"] = 35.
+    deck["Max_freier_Überhang_Länge_%"] = 0.
+    deck["Max_freier_Überhang_seitlich_%"] = 0.
     return rows, deck
 
 
