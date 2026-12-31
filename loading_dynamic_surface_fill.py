@@ -442,3 +442,166 @@ def slide_contiguous_upper_short_rows(
         moved_ids.update(changed)
         current = best
     return (current,len(moved_ids)) if moved_ids else (rows,0)
+
+
+def lower_short_roof_parts_on_real_bearing(
+    rows, deck, ranks, *, geometry, support_chain, physical,
+    min_ratio=.65, max_moves=5, max_supported_candidates_per_part=550,
+):
+    """Prioritise lowering a top short unit onto any verified free bearer.
+
+    A deeper, fully supported position is useful even if it introduces a
+    *third* short-on-short contact while other high short towers remain:
+    the former strict (max-depth, tall-count, contacts, Z) lexicographic
+    score otherwise rejects such moves before considering their 720mm
+    height gain. This operation never accepts a deeper-than-three new
+    short-only tower, raises the plan height, or bypasses the validators.
+
+    Search bounds count only collision-free / supported candidates, not
+    thousands of visibly filled or duplicate candidate anchors.
+    """
+    if not rows or len(rows)<4:
+        return rows,0
+    if any(str(r.get("Typ")) != "Bauteil" for r in rows):
+        return rows,0
+    if float(deck.get("Einlage_allgemein_mm",0.) or 0.) > .01:
+        return rows,0
+    current=[dict(row) for row in rows]
+    lengths=[float(r["Länge_mm"]) for r in current]
+    if max(lengths) <= 1.4*min(lengths):
+        return rows,0
+    short_limit=1.7*min(lengths)
+    base_z=float(deck.get("Kantholz_erste_Lage_mm",0.) or 0.)
+    bottom_cutoff=base_z+min(float(r["Höhe_mm"]) for r in current)
+    width=float(deck["Breite_mm"])
+    max_x=(
+        float(deck["Länge_mm"])
+        +float(deck.get("Überhang_hinten_mm",0.) or 0.)
+        +float(deck.get("Überhang_vorne_mm",0.) or 0.)
+    )
+    initial_height=max(float(r["Z_mm"])+float(r["Höhe_mm"]) for r in current)
+    bearing_floor=max(
+        .65,float(min_ratio),
+        min(_support_ratio(current,r,deck,base_z) for r in current),
+    )
+    allowed_depth=max(3,_max_short_tower_depth(current,short_limit))
+    initial_deviation=_cog_deviation(current,deck)
+    frame=pd.DataFrame([deck])
+    moved=set()
+
+    for _ in range(max_moves):
+        best=None
+        # Highest short roofs first. Important: a short piece with a
+        # dependent upper load cannot move alone.
+        eligible=sorted(
+            (
+                r for r in current
+                if float(r["Länge_mm"]) <= short_limit+.1
+                and float(r["Z_mm"]) > bottom_cutoff+.1
+            ),
+            key=lambda r:(
+                -float(r["Z_mm"]),
+                -float(r.get("Gewicht_kg",0.)),
+                ranks.get(str(r["Einheit_ID"]),0),
+            ),
+        )
+        for part in eligible:
+            others=[
+                r for r in current if r["Einheit_ID"]!=part["Einheit_ID"]
+            ]
+            if not _is_roof_piece(part,others):
+                continue
+            old_z=float(part["Z_mm"])
+            height=float(part["Höhe_mm"])
+            weight=float(part.get("Gewicht_kg",0.) or 0.)
+            # Prefer lower, uncovered real support planes. Do not spend
+            # the search budget on thousands of occupied base positions.
+            supporters=sorted(
+                (
+                    r for r in others
+                    if (
+                        float(r["Z_mm"])+float(r["Höhe_mm"]) <
+                        old_z - .1
+                    )
+                ),
+                key=lambda r:(
+                    float(r["Z_mm"])+float(r["Höhe_mm"]),
+                    -float(r["Länge_mm"])*float(r["Breite_mm"]),
+                ),
+            )
+            seen=set()
+            viable=0
+            for bearer in supporters:
+                new_z=round(
+                    float(bearer["Z_mm"])+float(bearer["Höhe_mm"]),1
+                )
+                # Small Z changes do not justify an extra short bearer.
+                if old_z-new_z < min(height/2.,90.)-.01:
+                    continue
+                for x,y in _positions_on_surface(
+                    part,bearer,others,width,max_x
+                ):
+                    key=(x,y,new_z)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    proposal=dict(part,X_mm=x,Y_mm=y,Z_mm=new_z)
+                    if any(_collision(proposal,r) for r in others):
+                        continue
+                    support=_support_ratio(
+                        others,proposal,deck,base_z
+                    )
+                    if support+1e-6 < bearing_floor:
+                        continue
+                    viable+=1
+                    if viable>max_supported_candidates_per_part:
+                        break
+                    if not _order_pair_ok(proposal,others,ranks):
+                        continue
+                    trial=others+[proposal]
+                    if not _cog_bounded(
+                        trial,initial_deviation,deck
+                    ):
+                        continue
+                    if _max_short_tower_depth(
+                        trial,short_limit
+                    )>allowed_depth:
+                        continue
+                    if max(
+                        float(r["Z_mm"])+float(r["Höhe_mm"])
+                        for r in trial
+                    ) > initial_height+.1:
+                        continue
+                    if any(
+                        _support_ratio(trial,r,deck,base_z)+1e-6
+                        < bearing_floor
+                        for r in trial
+                    ):
+                        continue
+                    # Check all official validators before considering
+                    # this the new accepted arrangement.
+                    frame_trial=pd.DataFrame(trial)
+                    if (
+                        not _respects_order(frame_trial,ranks)
+                        or not geometry(frame_trial,frame).empty
+                        or not support_chain(frame_trial,frame).empty
+                        or not physical(frame_trial).empty
+                    ):
+                        continue
+                    gain=(old_z-new_z)*max(1.,weight)
+                    dx,dy=_cog_deviation(trial,deck)
+                    score=(
+                        -gain,
+                        _max_short_tower_depth(trial,short_limit),
+                        dx+dy,
+                        -support,
+                    )
+                    if best is None or score<best[0]:
+                        best=(score,trial,str(part["Einheit_ID"]))
+                if viable>max_supported_candidates_per_part:
+                    break
+        if best is None:
+            break
+        current=best[1]
+        moved.add(best[2])
+    return (current,len(moved)) if moved else (rows,0)
