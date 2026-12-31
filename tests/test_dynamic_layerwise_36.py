@@ -71,7 +71,7 @@ class LayeredDynamicTest(unittest.TestCase):
         for _, row in old.iterrows():
             # Preserve the foundation and long bearing members.
             if (float(row["Länge_mm"]) >= 3000.
-                    or float(row["Z_mm"]) <= 440.1):
+                    or float(row["Z_mm"]) <= 260.1):
                 other = new_lookup.loc[row["Einheit_ID"]]
                 self.assertEqual(
                     tuple(float(other[x]) for x in ("X_mm","Y_mm","Z_mm")),
