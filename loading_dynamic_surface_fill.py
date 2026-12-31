@@ -134,7 +134,8 @@ def _cog_bounded(candidate, initial, deck):
 
 def fill_lower_and_side_rectangles(
     rows, deck, ranks, *, geometry, support_chain, physical,
-    min_ratio=.65, max_moves=6, max_proposals_per_part=200,
+    min_ratio=.65, max_moves=6, max_proposals_per_part=280,
+    locked_ids=(),
 ):
     """Try legitimate free rectangles for upper leaf parts (both lanes).
 
@@ -149,6 +150,7 @@ def fill_lower_and_side_rectangles(
     if float(deck.get("Einlage_allgemein_mm",0.) or 0.)>.01:
         return rows,0
     current=[dict(r) for r in rows]
+    locked_ids={str(uid) for uid in locked_ids}
     shortest=min(float(r["Länge_mm"]) for r in current)
     longest=max(float(r["Länge_mm"]) for r in current)
     if longest<=shortest*1.4:
@@ -177,6 +179,7 @@ def fill_lower_and_side_rectangles(
                 r for r in current
                 if float(r["Länge_mm"])<=short_limit+.1
                 and float(r["Z_mm"])>fixed_below+.1
+                and str(r["Einheit_ID"]) not in locked_ids
             ),
             key=lambda r: (
                 -_short_tower_depths(current,short_limit).get(
