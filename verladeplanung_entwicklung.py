@@ -7286,11 +7286,17 @@ def create_variant_a_loading_plan(
         trip_platforms['Einlage_allgemein_mm'] = general_default
         return trip_platforms
 
-    def _build_units_for_part_block(parts_block: pd.DataFrame, unit_start: int, block_name: str) -> pd.DataFrame:
+    def _build_units_for_part_block(
+        parts_block: pd.DataFrame, unit_start: int, block_name: str,
+        trial_bundle_weight: Optional[float] = None,
+    ) -> pd.DataFrame:
         units = build_loading_units(
             parts_block,
             use_bundles=use_bundles,
-            max_bundle_weight=max_bundle_weight,
+            max_bundle_weight=(
+                max_bundle_weight if trial_bundle_weight is None
+                else float(trial_bundle_weight)
+            ),
             bundle_spacer_height=bundle_spacer_height,
             general_spacer_height=general_spacer_height,
             same_height=same_height,
@@ -8327,26 +8333,48 @@ def create_variant_a_loading_plan(
         tare = safe_number(platform_row.get('Eigengewicht_Pritsche_kg'), 0.0)
         tests_done = 0
         failed_candidates = 0
+        best_bundle_limit = float(max_bundle_weight)
+        trial_weights = [float(max_bundle_weight)]
+        if (
+            dynamic_length_compare and bool(use_bundles)
+            and float(bundle_order_flex_percent or 0.) > 0.
+        ):
+            # The user-selected weight is a MAXIMUM, not a mandatory
+            # target. Optional Bund-Reihenfolge lockern > 0 also tries
+            # more practical smaller bundle sizes for the same verified
+            # contiguous part block, without ever raising the maximum.
+            trial_weights.extend((
+                round(float(max_bundle_weight)*.8,2),
+                round(float(max_bundle_weight)*.6,2),
+            ))
+            trial_weights = list(dict.fromkeys(
+                w for w in trial_weights if w > 0.
+            ))
 
         def _test_part_count(n: int) -> bool:
             nonlocal best_n, best_units, best_loaded, best_summary
-            nonlocal tests_done, failed_candidates
+            nonlocal best_bundle_limit, tests_done, failed_candidates
             part_block = parts_df.iloc[:n].copy().reset_index(drop=True)
-            block_units = _build_units_for_part_block(part_block, unit_start, platform_label)
-            if block_units.empty:
+            for trial_weight in trial_weights:
+                block_units = _build_units_for_part_block(
+                    part_block, unit_start, platform_label, trial_weight
+                )
+                if block_units.empty:
+                    failed_candidates += 1
+                    continue
+                tests_done += 1
+                ok, loaded, summary = _pack_block_units_on_platform(
+                    block_units, platform_row
+                )
+                if ok:
+                    best_n = n
+                    best_units = block_units
+                    best_loaded = loaded
+                    best_summary = summary
+                    best_bundle_limit = trial_weight
+                    return True
                 failed_candidates += 1
-                return False
-
-            tests_done += 1
-            ok, loaded, summary = _pack_block_units_on_platform(block_units, platform_row)
-            if ok:
-                best_n = n
-                best_units = block_units
-                best_loaded = loaded
-                best_summary = summary
-            else:
-                failed_candidates += 1
-            return ok
+            return False
 
         # Das Gewicht liefert unabhängig von der Geometrie eine harte Obergrenze.
         weight_limit_n = max_n
@@ -8368,6 +8396,12 @@ def create_variant_a_loading_plan(
         if best_n > 0:
             if 'Bundbildung' in best_units.columns:
                 best_units['Bundbildung'] = best_units['Bundbildung'].astype(str) + f' / Kandidaten geprüft: {tests_done}, verworfen: {failed_candidates}'
+                if best_bundle_limit < float(max_bundle_weight)-.01:
+                    best_units['Bundbildung'] = (
+                        best_units['Bundbildung'].astype(str)
+                        + f' / Bundlimit optimiert: {best_bundle_limit:.0f} kg'
+                        + f' (Max. {float(max_bundle_weight):.0f} kg)'
+                    )
             if 'Ebene' in best_loaded.columns:
                 best_loaded['Ebene'] = best_loaded['Ebene'].astype(str) + f' / Blocktest {tests_done}'
 
@@ -15711,7 +15745,8 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
                 'Ein Wert über 0 % prüft zusätzlich eine bewährte Bundfenster-'
                 'Verladung und übernimmt sie nur, wenn alle Bunde, Auflagen '
                 'und die Entnahmereihenfolge gültig bleiben. '
-                'Das maximale Bundgewicht bestimmt weiterhin die Bundbildung.'
+                'Optional werden bei Bedarf auch kleinere Bunde '
+                'unter dem eingestellten maximalen Bundgewicht geprüft.'
             )
         bundle_order_flex_percent = st.number_input(
             'Bund-Reihenfolge lockern %',
