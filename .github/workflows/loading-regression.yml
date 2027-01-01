@@ -36,7 +36,7 @@ jobs:
       - name: Python-Dateien kompilieren
         run: |
           python -m py_compile candidate/bvx_auswertung_streamlit.py candidate/verlade_varianten_flex.py candidate/tests/loading_regression.py
-          python -m py_compile candidate/verladeplanung_entwicklung.py candidate/loading_dynamic_length.py candidate/loading_hybrid_compact.py candidate/loading_dynamic_upper.py candidate/loading_3d_viewer.py candidate/loading_dynamic_surface_fill.py
+          python -m py_compile candidate/verladeplanung_entwicklung.py candidate/loading_dynamic_length.py candidate/loading_hybrid_compact.py candidate/loading_dynamic_upper.py candidate/loading_3d_viewer.py candidate/loading_dynamic_surface_fill.py candidate/loading_dynamic_layerwise.py
           python -m py_compile baseline/bvx_auswertung_streamlit.py baseline/verlade_varianten_flex.py baseline/tests/loading_regression.py
       - name: Regressionstest-Einheitstests
         working-directory: candidate
@@ -62,6 +62,7 @@ jobs:
           python -m unittest discover -s tests -p 'test_dynamic_real_free_rectangle_36.py' -v
           python -m unittest discover -s tests -p 'test_actual_36_upper_row_shift.py' -v
           python -m unittest discover -s tests -p 'test_dynamic_short_roof_lower_real_36.py' -v
+          python -m unittest discover -s tests -p 'test_dynamic_ideal_layerwise_36.py' -v
           python -m unittest discover -s tests -p 'test_loading_3d_coordinates.py' -v
           python -m unittest discover -s tests -p 'test_development_excel_numeric_types.py' -v
           python -m unittest discover -s tests -p 'test_dynamic_mode_signature.py' -v
