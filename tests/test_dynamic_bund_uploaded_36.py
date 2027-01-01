@@ -102,6 +102,14 @@ class BundDiagnosticsRegression(unittest.TestCase):
         self.assertGreater(baseline_count,24,"8m bearer remains unplaceable")
         self.assertGreaterEqual(selected_count,baseline_count,
                                 "Optional flex must not lose pieces")
+        # The user's 2500kg maximum is a CAP, not a command to create
+        # 9-piece high bundles. Optional search must be able to choose
+        # smaller safe bundles and attain the same single trip as 1500kg.
+        self.assertEqual(len(l2),1,"User's optional Bundoptimierung needs one Fuhre")
+        self.assertTrue(all(
+            float(weight)<=float(max_weight)+.01
+            for weight in u2["Gewicht_kg"]
+        ))
         self.assertTrue(app.find_geometry_conflicts(base,decks).empty)
         self.assertTrue(app._pinned_manual_support_chain_issues(base,decks).empty)
         self.assertTrue(app._pinned_manual_physical_conflicts(base).empty)
