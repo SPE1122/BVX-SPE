@@ -69,6 +69,7 @@ def _calculate_variable_longitudinal(
         "prefer_support_quality": True,
     })
     lane_cursor = [rear, rear]
+    lane_ground_used = [False, False]
     real_rows = []
 
     def overlaps_2d(row, x, y, length, width):
@@ -115,6 +116,14 @@ def _calculate_variable_longitudinal(
         if width <= half + .01:
             for lane in (0, 1):
                 x = lane_cursor[lane]
+                # On a nominal 7600-mm bed with 2000-mm rear
+                # overhang, an 8000-mm bearer fits at X=1600.
+                # The old default X=2000 rejected it before the
+                # actual bearing/support checks were reached.
+                # Do this only for the FIRST ground load in a lane;
+                # never move a subsequent load backwards over another.
+                if not lane_ground_used[lane] and x + length > deck_end + .01:
+                    x = max(0., deck_end - length)
                 y = (half - width) / 2. + lane * half
                 if x + length <= deck_end + .01:
                     projected = list(lane_cursor)
@@ -125,6 +134,8 @@ def _calculate_variable_longitudinal(
                     ground.append((score, x, y, lane))
         else:
             x = max(lane_cursor)
+            if not any(lane_ground_used) and x + length > deck_end + .01:
+                x = max(0., deck_end - length)
             if x + length <= deck_end + .01:
                 ground.append(((x + length + gap, 0., 2., x),
                                x, (deck_width - width) / 2., 2))
@@ -190,8 +201,10 @@ def _calculate_variable_longitudinal(
         if on_deck:
             if lane == 2:
                 lane_cursor = [x + length + gap, x + length + gap]
+                lane_ground_used = [True, True]
             else:
                 lane_cursor[lane] = x + length + gap
+                lane_ground_used[lane] = True
 
     candidate = pd.DataFrame(state["placements"])
     real = candidate.loc[
