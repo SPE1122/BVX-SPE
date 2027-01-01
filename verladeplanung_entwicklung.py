@@ -15738,7 +15738,11 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
         pritschen_edit['Rungenhoehe_mm'] = float(runge_height_mm)
 
     with st.expander('6d. Bund-Reihenfolge', expanded=False):
-        st.caption('Die Bundfolge kann leicht gelockert werden. Es werden nur ganze Bunde verschoben; ein Bund wird nicht aufgelöst.')
+        if not (dynamic_length_compare and use_bundles):
+            st.caption(
+                'Die Bundfolge kann leicht gelockert werden. Es werden nur '
+                'ganze Bunde verschoben; ein Bund wird nicht aufgelöst.'
+            )
         if dynamic_length_compare and use_bundles:
             st.caption(
                 'Dynamische Längsverladung mit Bunden: 0 % = feste Bundfolge. '
