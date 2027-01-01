@@ -278,6 +278,12 @@ def rebuild_short_upper_layers(
         float(r["Z_mm"])+float(r["Höhe_mm"]) for r in original
     )
     old_cog=_cog_deviation(original,deck)
+    # Equal-height candidates must not turn short upper pieces into
+    # taller visual towers. A lower whole-load height may still justify
+    # more short support contacts, as in the user-approved 1520mm design.
+    from loading_dynamic_upper import _max_short_tower_depth
+    short_limit=1.7*min(float(r["Länge_mm"]) for r in original)
+    old_tower_depth=_max_short_tower_depth(original,short_limit)
     old_z_cog=(
         sum((float(r["Z_mm"])+float(r["Höhe_mm"])/2.)
             *float(r["Gewicht_kg"]) for r in original)
@@ -339,8 +345,13 @@ def rebuild_short_upper_layers(
                     *float(r["Gewicht_kg"]) for r in candidate)
                 /sum(float(r["Gewicht_kg"]) for r in candidate)
             )
-            if height>=old_height-.1 and new_z_cog>=old_z_cog-.5:
-                continue
+            if height>=old_height-.1:
+                # No height gain means a higher tower is never a
+                # legitimate trade-off for a slightly lower average Z.
+                if _max_short_tower_depth(candidate,short_limit)>old_tower_depth:
+                    continue
+                if new_z_cog>=old_z_cog-.5:
+                    continue
             side_before=sum(
                 float(r["Y_mm"])+float(r["Breite_mm"])/2.
                 >= float(deck["Breite_mm"])/2.
