@@ -24,6 +24,7 @@ def _calculate_variable_longitudinal(
     min_support_ratio, prevent_wide_on_narrow,
     max_unsupported_length_mm, max_unsupported_side_mm,
     max_unsupported_length_percent, max_unsupported_side_percent,
+    reserve_long_lane=False,
 ):
     """Variable 1/2-lane, mixed-length layout, maintaining incoming loading order.
 
@@ -69,6 +70,7 @@ def _calculate_variable_longitudinal(
         "prefer_support_quality": True,
     })
     lane_cursor = [rear, rear]
+    lane_ground_used = [False, False]
     real_rows = []
 
     def overlaps_2d(row, x, y, length, width):
@@ -112,39 +114,43 @@ def _calculate_variable_longitudinal(
         # Try real deck positions first. Lane widths are independent of one
         # another; no max-length assumption and no need for two rows.
         ground = []
+        # A retry for mixed bundle blocks preserves one empty lane until the
+        # first overlong element is reached. Physical input order is unchanged.
+        # The original balanced search remains the first candidate.
+        preserve_lane = (
+            reserve_long_lane and length <= deck_length + .01
+            and not any(float(r["Länge_mm"]) > deck_length + .01 for r in real_rows)
+            and any(float(r["Länge_mm"]) > deck_length + .01
+                    for r in records[unit_idx + 1:])
+        )
         if width <= half + .01:
             for lane in (0, 1):
-                cursor_x = lane_cursor[lane]
+                if preserve_lane and lane == 1:
+                    continue
+                x = lane_cursor[lane]
+                # On a nominal 7600-mm bed with 2000-mm rear
+                # overhang, an 8000-mm bearer fits at X=1600.
+                # The old default X=2000 rejected it before the
+                # actual bearing/support checks were reached.
+                # Do this only for the FIRST ground load in a lane;
+                # never move a subsequent load backwards over another.
+                if not lane_ground_used[lane] and x + length > deck_end + .01:
+                    x = max(0., deck_end - length)
                 y = (half - width) / 2. + lane * half
-                xs = [cursor_x]
-                if length > deck_length + .01:
-                    # Deck coordinates include the permitted rear overhang
-                    # BEFORE the actual deck. Starting a 8000-mm bundle at
-                    # X=rear on a 7600-mm deck always overruns by 400 mm,
-                    # even if 2000 mm of rear overhang is allowed.
-                    # Slide the *whole* unit into the real permitted span.
-                    # can_place_stable still vetoes collision and support.
-                    x_rear = max(0., deck_end - length)
-                    if x_rear < cursor_x - .01:
-                        xs.append(x_rear)
-                for x in xs:
-                    if x + length <= deck_end + .01:
-                        projected = list(lane_cursor)
-                        projected[lane] = max(cursor_x, x + length + gap)
-                        score = (max(projected), abs(projected[0] - projected[1]),
-                                 float(lane), float(x))
-                        ground.append((score, x, y, lane))
-        else:
-            cursor_x = max(lane_cursor)
-            xs = [cursor_x]
-            if length > deck_length + .01:
-                x_rear = max(0., deck_end - length)
-                if x_rear < cursor_x - .01:
-                    xs.append(x_rear)
-            for x in xs:
                 if x + length <= deck_end + .01:
-                    ground.append(((max(cursor_x, x + length + gap), 0., 2., x),
-                                   x, (deck_width - width) / 2., 2))
+                    projected = list(lane_cursor)
+                    projected[lane] = x + length + gap
+                    # Prefer balanced lanes and the same ground-plane layer.
+                    score = (max(projected), abs(projected[0] - projected[1]),
+                             float(lane), float(x))
+                    ground.append((score, x, y, lane))
+        elif not preserve_lane:
+            x = max(lane_cursor)
+            if not any(lane_ground_used) and x + length > deck_end + .01:
+                x = max(0., deck_end - length)
+            if x + length <= deck_end + .01:
+                ground.append(((x + length + gap, 0., 2., x),
+                               x, (deck_width - width) / 2., 2))
         ground.sort(key=lambda item: item[0])
         found = None
         for _, x, y, lane in ground:
@@ -176,19 +182,35 @@ def _calculate_variable_longitudinal(
                                          by + (bw - width) / 2.))]
                 else:
                     ys = [(deck_width - width) / 2.]
-                for y in ys:
-                    x = round(x, 1)
-                    y = round(y, 1)
-                    z = round(z, 1)
-                    if not safe_candidate(unit, x, y, z, length, width, height, weight):
-                        continue
-                    # Keep the maximum stack height low and the footprint
-                    # weight near the physical center where possible.
-                    score = (max(max_used_height, z + height),
-                             abs((x + length / 2.) - (rear + deck_length / 2.)),
-                             abs((y + width / 2.) - deck_width / 2.), z)
-                    if best is None or score < best[0]:
-                        best = (score, (x, y, z, None, False))
+                xs = [x]
+                if reserve_long_lane and length < bl - .01:
+                    # A long bearer can support more than one short bundle.
+                    # The previous centre-only candidate hid these free areas.
+                    xs += [bx, bx + bl - length]
+                    for other in real_rows:
+                        if abs(float(other["Z_mm"]) - z) <= .1:
+                            ox = float(other["X_mm"])
+                            xs += [ox + float(other["Länge_mm"]) + gap,
+                                   ox - length - gap]
+                for raw_x in sorted(set(xs)):
+                    for y in ys:
+                        x = round(raw_x, 1)
+                        y = round(y, 1)
+                        z = round(z, 1)
+                        if not safe_candidate(unit, x, y, z, length, width, height, weight):
+                            continue
+                        # Keep the maximum stack height low and the footprint
+                        # weight near the physical center where possible.
+                        if reserve_long_lane:
+                            score = (max(max_used_height, z + height), z,
+                                     abs((x + length / 2.) - (rear + deck_length / 2.)),
+                                     abs((y + width / 2.) - deck_width / 2.))
+                        else:
+                            score = (max(max_used_height, z + height),
+                                     abs((x + length / 2.) - (rear + deck_length / 2.)),
+                                     abs((y + width / 2.) - deck_width / 2.), z)
+                        if best is None or score < best[0]:
+                            best = (score, (x, y, z, None, False))
             if best is not None:
                 found = best[1]
 
@@ -207,8 +229,10 @@ def _calculate_variable_longitudinal(
         if on_deck:
             if lane == 2:
                 lane_cursor = [x + length + gap, x + length + gap]
+                lane_ground_used = [True, True]
             else:
                 lane_cursor[lane] = x + length + gap
+                lane_ground_used[lane] = True
 
     candidate = pd.DataFrame(state["placements"])
     real = candidate.loc[
@@ -251,6 +275,7 @@ def calculate_dynamic_longitudinal(
     min_support_ratio, prevent_wide_on_narrow,
     max_unsupported_length_mm, max_unsupported_side_mm,
     max_unsupported_length_percent, max_unsupported_side_percent,
+    allow_bundle_surface_retry=False,
 ):
     """Compute 2 x N real footprints; return empty rather than legacy fallback.
 
@@ -277,8 +302,7 @@ def calculate_dynamic_longitudinal(
     if (max(lengths) - min(lengths) > .01
             or max(widths) - min(widths) > .01
             or max_length * 2. + max(0., float(gap_default)) > deck_length_for_dispatch + .01):
-        return _calculate_variable_longitudinal(
-            physical_units, platform,
+        kwargs = dict(
             init_platform_state=init_platform_state,
             can_place_stable=can_place_stable,
             commit_place=commit_place,
@@ -295,6 +319,36 @@ def calculate_dynamic_longitudinal(
             max_unsupported_length_percent=max_unsupported_length_percent,
             max_unsupported_side_percent=max_unsupported_side_percent,
         )
+        first = _calculate_variable_longitudinal(physical_units, platform, **kwargs)
+        bundles = [r for r in records if str(r.get("Typ")) == "Bund"]
+
+        def uniform_bearing(row):
+            # A bundle envelope is a real flat bearing area only if all
+            # members have the same footprint. Never use the full envelope
+            # of a mixed-length bundle as an extra free surface.
+            try:
+                count = int(row["Anzahl_Bauteile"])
+                for member_col, unit_col in (
+                    ("Einzellängen_mm", "Länge_mm"), ("Einzelbreiten_mm", "Breite_mm")
+                ):
+                    values = [float(v) for v in str(row[member_col]).split("|")]
+                    if len(values) != count or any(
+                        not math.isfinite(v) or v <= 0 or abs(v - float(row[unit_col])) > .1
+                        for v in values
+                    ):
+                        return False
+                return True
+            except (KeyError, TypeError, ValueError):
+                return False
+
+        if (allow_bundle_surface_retry and first[0].empty and max_length > deck_length_for_dispatch + .01
+                and bundles and all(uniform_bearing(r) for r in bundles)):
+            retry = _calculate_variable_longitudinal(
+                physical_units, platform, reserve_long_lane=True, **kwargs
+            )
+            if not retry[0].empty:
+                return retry[0], retry[1], retry[2] + " / lange Grundbahn freigehalten"
+        return first
     deck_length = float(platform.get("Länge_mm", 0))
     deck_width = float(platform.get("Breite_mm", 0))
     deck_height = float(platform.get("Max_Höhe_mm", 0))
