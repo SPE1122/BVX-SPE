@@ -7286,11 +7286,21 @@ def create_variant_a_loading_plan(
         trip_platforms['Einlage_allgemein_mm'] = general_default
         return trip_platforms
 
-    def _build_units_for_part_block(parts_block: pd.DataFrame, unit_start: int, block_name: str) -> pd.DataFrame:
+    def _build_units_for_part_block(
+        parts_block: pd.DataFrame, unit_start: int, block_name: str,
+        trial_bundle_weight: Optional[float] = None,
+        *, uniform_footprint: bool = False,
+    ) -> pd.DataFrame:
+        match_attrs = list(same_attrs or [])
+        if uniform_footprint:
+            match_attrs = list(dict.fromkeys(match_attrs + ['Länge_mm', 'Breite_mm']))
         units = build_loading_units(
             parts_block,
             use_bundles=use_bundles,
-            max_bundle_weight=max_bundle_weight,
+            max_bundle_weight=(
+                max_bundle_weight if trial_bundle_weight is None
+                else float(trial_bundle_weight)
+            ),
             bundle_spacer_height=bundle_spacer_height,
             general_spacer_height=general_spacer_height,
             same_height=same_height,
@@ -7298,7 +7308,7 @@ def create_variant_a_loading_plan(
             same_quality=same_quality,
             same_profile=same_profile,
             label_attr=label_attr,
-            same_attrs=same_attrs,
+            same_attrs=match_attrs,
         )
         if units is None or units.empty:
             return pd.DataFrame()
@@ -7311,6 +7321,12 @@ def create_variant_a_loading_plan(
         units['Pritschenblock'] = block_name
         units['Logische_Reihenfolge_im_Block'] = list(range(1, len(units) + 1))
         units['Bundbildung'] = 'V21 nach geprüftem Pritschenblock / von oben nach unten'
+        if uniform_footprint:
+            units['Bundbildung'] += ' / Dynamischer Vergleich: gleiche Länge/Breite'
+        if trial_bundle_weight is not None and float(trial_bundle_weight) < float(max_bundle_weight):
+            units['Warnung'] = units['Gewicht_kg'].apply(
+                lambda weight: 'über max. Bundgewicht' if float(weight) > float(max_bundle_weight) else ''
+            )
         return units
 
     def _loaded_block_unit_ids(placements: pd.DataFrame) -> List[str]:
@@ -7826,80 +7842,57 @@ def create_variant_a_loading_plan(
                 max_unsupported_side_mm=max_unsupported_side_mm,
                 max_unsupported_length_percent=max_unsupported_length_percent,
                 max_unsupported_side_percent=max_unsupported_side_percent,
+                allow_bundle_surface_retry=bool(use_bundles and float(bundle_order_flex_percent) > 0.),
             )
-            # Optional existing UI control: Bund-Reihenfolge lockern %.
-            # Previously dynamic loading ignored this setting completely.
-            # With a positive percentage compare the proven standard
-            # bundle-window search against the new dynamic bundle result,
-            # using WHOLE bundles only. Never reorder individual parts or
-            # skip the original unload-order and physical checks.
-            if (
-                bool(use_bundles)
-                and float(bundle_order_flex_percent or 0.) > 0.
-                and block_units_top['Typ'].astype(str).eq('Bund').any()
-            ):
-                alternative, _ = create_loading_plan(
-                    physical_order, platform_df,
-                    base_wood_height=base_default,
-                    layer_spacer_height=layer_default,
-                    gap_length=gap_default,
-                    allow_beside=allow_beside,
-                    allow_stack=allow_stack,
-                    allow_rotation=allow_rotation,
-                    bundle_order_flex_percent=bundle_order_flex_percent,
-                    prevent_wide_on_narrow=prevent_wide_on_narrow,
-                    min_support_width_ratio=compaction_planning_support_ratio,
-                    max_unsupported_length_mm=max_unsupported_length_mm,
-                    max_unsupported_side_mm=max_unsupported_side_mm,
-                    max_unsupported_length_percent=max_unsupported_length_percent,
-                    max_unsupported_side_percent=max_unsupported_side_percent,
-                    prefer_length_before_stack=prefer_length_before_stack,
-                    prefer_support_quality=prefer_support_quality,
+            # The existing user setting 'Bund-Reihenfolge lockern %' also
+            # applies to this independent dynamic scheme when bundles are
+            # enabled. At 0% the former strict search is unchanged.
+            # Positive values try only whole-bundle permutations within
+            # the selected lookahead window, with original unload order
+            # and complete physical/safety validation.
+            if bool(use_bundles) and float(bundle_order_flex_percent)>0:
+                from loading_dynamic_bundle_flex import try_dynamic_bundle_order_flex
+                alternate,alternate_summary,alternate_reason=try_dynamic_bundle_order_flex(
+                    physical_order,platform_row,
+                    percent=float(bundle_order_flex_percent),
+                    calculate=calculate_dynamic_longitudinal,
+                    calculate_kwargs=dict(
+                        init_platform_state=init_platform_state,
+                        can_place_stable=can_place_stable,
+                        commit_place=commit_place,
+                        find_geometry_conflicts=find_geometry_conflicts,
+                        support_chain_issues=_pinned_manual_support_chain_issues,
+                        physical_conflicts=_pinned_manual_physical_conflicts,
+                        recompute_summary=recompute_summary_from_placements,
+                        base_default=base_default,
+                        layer_default=layer_default,
+                        gap_default=gap_default,
+                        min_support_ratio=compaction_planning_support_ratio,
+                        prevent_wide_on_narrow=prevent_wide_on_narrow,
+                        max_unsupported_length_mm=max_unsupported_length_mm,
+                        max_unsupported_side_mm=max_unsupported_side_mm,
+                        max_unsupported_length_percent=max_unsupported_length_percent,
+                        max_unsupported_side_percent=max_unsupported_side_percent,
+                        allow_bundle_surface_retry=True,
+                    ),
+                    geometry=find_geometry_conflicts,
+                    support_chain=_pinned_manual_support_chain_issues,
+                    physical=_pinned_manual_physical_conflicts,
+                    recompute_summary=recompute_summary_from_placements,
                 )
-                expected_ids = sorted(
-                    block_units_top['Einheit_ID'].astype(str).tolist()
-                )
-                # Original *physical* ranks: the optional search may move
-                # bundles sideways but never bury an earlier-unload bundle.
-                from loading_shelf_search import _respects_order
-                original_ranks = {
-                    str(u['Einheit_ID']): index
-                    for index, (_, u) in enumerate(physical_order.iterrows())
-                }
-                alternative_real = (
-                    alternative[alternative['Typ'].apply(_is_real_load_type_value)]
-                    if alternative is not None and not alternative.empty
-                    else pd.DataFrame()
-                )
-                alternative_safe = (
-                    not alternative_real.empty
-                    and sorted(_loaded_block_unit_ids(alternative_real)) == expected_ids
-                    and _respects_order(alternative_real, original_ranks)
-                    and _loading_platform_geometry_safe(alternative, platform_row)
-                    and _pinned_manual_support_chain_issues(
-                        alternative, platform_df
-                    ).empty
-                    and _pinned_manual_physical_conflicts(alternative).empty
-                )
-                dynamic_safe = (
-                    not dynamic.empty
-                    and sorted(_loaded_block_unit_ids(dynamic)) == expected_ids
-                    and _loading_platform_geometry_safe(dynamic, platform_row)
-                )
-                if alternative_safe and (
-                    not dynamic_safe
-                    or _loading_layout_quality(alternative, platform_row)['score']
-                    < _loading_layout_quality(dynamic, platform_row)['score'] - 1.
-                ):
-                    dynamic = alternative
-                    dynamic_summary = recompute_summary_from_placements(
-                        dynamic, platform_df
+                if alternate is not None and not alternate.empty:
+                    alternate_height=float(
+                        (alternate['Z_mm']+alternate['Höhe_mm']).max()
                     )
-                    dynamic_reason = (
-                        'Bund-Reihenfolge lockern '
-                        f'{float(bundle_order_flex_percent):g} %: '
-                        'geprüfte Bundfenster-Variante übernommen'
+                    current_height=(
+                        float((dynamic['Z_mm']+dynamic['Höhe_mm']).max())
+                        if dynamic is not None and not dynamic.empty
+                        else float('inf')
                     )
+                    if alternate_height<current_height-.1:
+                        dynamic,dynamic_summary,dynamic_reason=(
+                            alternate,alternate_summary,alternate_reason
+                        )
             reason = ''
             if dynamic.empty:
                 reason = str(dynamic_reason)
@@ -8327,26 +8320,66 @@ def create_variant_a_loading_plan(
         tare = safe_number(platform_row.get('Eigengewicht_Pritsche_kg'), 0.0)
         tests_done = 0
         failed_candidates = 0
+        best_bundle_limit = float(max_bundle_weight)
+        trial_weights = [float(max_bundle_weight)]
+        if (
+            dynamic_length_compare and bool(use_bundles)
+            and float(bundle_order_flex_percent) > 0.
+        ):
+            # In the dynamic Bund mode the selected weight is a MAXIMUM.
+            # Under optional flexibility, try more workable smaller whole
+            # bundles before giving up on a complete contiguous part block.
+            # The strict 0% mode remains fully identical to the old search.
+            trial_weights.extend((
+                round(float(max_bundle_weight)*.8,2),
+                round(float(max_bundle_weight)*.6,2),
+            ))
+            trial_weights = list(dict.fromkeys(
+                w for w in trial_weights if w > 0.
+            ))
 
         def _test_part_count(n: int) -> bool:
             nonlocal best_n, best_units, best_loaded, best_summary
-            nonlocal tests_done, failed_candidates
+            nonlocal best_bundle_limit, tests_done, failed_candidates
             part_block = parts_df.iloc[:n].copy().reset_index(drop=True)
-            block_units = _build_units_for_part_block(part_block, unit_start, platform_label)
-            if block_units.empty:
+            trials = [(w, False) for w in trial_weights]
+            if (dynamic_length_compare and use_bundles
+                    and float(bundle_order_flex_percent) > 0.
+                    and float(part_block['Länge_mm'].max()) > float(platform_row['Länge_mm']) + .01):
+                max_single = float(part_block['Gewicht_kg'].max())
+                uniform_targets = list(dict.fromkeys(
+                    min(float(max_bundle_weight), max(max_single, float(max_bundle_weight)*factor))
+                    for factor in (1., .9, .8, .65)
+                ))
+                # Plan new uniform-footprint bundles before trying smaller
+                # mixed bundles. Max weight is still the user-defined cap.
+                trials = [trials[0]] + [(w, True) for w in uniform_targets] + trials[1:]
+            seen = set()
+            for trial_weight, uniform_footprint in trials:
+                block_units = _build_units_for_part_block(
+                    part_block,unit_start,platform_label,trial_weight,
+                    uniform_footprint=uniform_footprint,
+                )
+                if block_units.empty:
+                    failed_candidates += 1
+                    continue
+                signature = tuple(block_units['Bauteile_Liste'].astype(str))
+                if signature in seen:
+                    continue
+                seen.add(signature)
+                tests_done += 1
+                ok, loaded, summary = _pack_block_units_on_platform(
+                    block_units,platform_row
+                )
+                if ok:
+                    best_n = n
+                    best_units = block_units
+                    best_loaded = loaded
+                    best_summary = summary
+                    best_bundle_limit = trial_weight
+                    return True
                 failed_candidates += 1
-                return False
-
-            tests_done += 1
-            ok, loaded, summary = _pack_block_units_on_platform(block_units, platform_row)
-            if ok:
-                best_n = n
-                best_units = block_units
-                best_loaded = loaded
-                best_summary = summary
-            else:
-                failed_candidates += 1
-            return ok
+            return False
 
         # Das Gewicht liefert unabhängig von der Geometrie eine harte Obergrenze.
         weight_limit_n = max_n
@@ -8368,6 +8401,12 @@ def create_variant_a_loading_plan(
         if best_n > 0:
             if 'Bundbildung' in best_units.columns:
                 best_units['Bundbildung'] = best_units['Bundbildung'].astype(str) + f' / Kandidaten geprüft: {tests_done}, verworfen: {failed_candidates}'
+                if best_bundle_limit < float(max_bundle_weight)-.01:
+                    best_units['Bundbildung'] = (
+                        best_units['Bundbildung'].astype(str)
+                        + f' / Bundlimit optimiert: {best_bundle_limit:.0f} kg'
+                        + f' (Max. {float(max_bundle_weight):.0f} kg)'
+                    )
             if 'Ebene' in best_loaded.columns:
                 best_loaded['Ebene'] = best_loaded['Ebene'].astype(str) + f' / Blocktest {tests_done}'
 
@@ -15705,14 +15744,6 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
 
     with st.expander('6d. Bund-Reihenfolge', expanded=False):
         st.caption('Die Bundfolge kann leicht gelockert werden. Es werden nur ganze Bunde verschoben; ein Bund wird nicht aufgelöst.')
-        if dynamic_length_compare and use_bundles:
-            st.caption(
-                'Dynamische Längsverladung mit Bunden: 0 % = feste Bundfolge. '
-                'Ein Wert über 0 % prüft zusätzlich eine bewährte Bundfenster-'
-                'Verladung und übernimmt sie nur, wenn alle Bunde, Auflagen '
-                'und die Entnahmereihenfolge gültig bleiben. '
-                'Das maximale Bundgewicht bestimmt weiterhin die Bundbildung.'
-            )
         bundle_order_flex_percent = st.number_input(
             'Bund-Reihenfolge lockern %',
             min_value=0,
@@ -15720,11 +15751,17 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
             value=0,
             step=5,
             disabled=not use_bundles,
-            help='Wirkt nur bei aktiver Bundbildung. Es werden ausschliesslich ganze Bunde verschoben; Einzelteile werden damit nicht umsortiert.'
+            help='Nur bei aktiver Bundbildung. In der dynamischen Längsverladung: ganze Bunde im begrenzten Suchfenster neu anordnen und bei Bedarf kleinere Bundgrössen unter dem gewählten maximalen Bundgewicht prüfen. Original-Montagereihenfolge und Sicherheit bleiben verbindlich. 0 % = strenge Reihenfolge, keine Zusatzsuche.'
         )
         effective_bundle_order_flex_percent = float(bundle_order_flex_percent) if use_bundles else 0.0
         if not use_bundles:
             st.caption('Einzelteilmodus aktiv: Die Bund-Reihenfolge hat keinen Einfluss auf die Planung.')
+        elif dynamic_length_compare and effective_bundle_order_flex_percent > 0:
+            st.caption(
+                'Dynamische Bundoptimierung aktiv: begrenzte Umordnung ganzer '
+                'Bunde und bei Bedarf kleinere Bündel mit gleicher Länge/Breite. Das eingestellte '
+                'maximale Bundgewicht wird niemals überschritten.'
+            )
 
     project_meta['Bund_Reihenfolge_lockern_%'] = int(effective_bundle_order_flex_percent)
 
