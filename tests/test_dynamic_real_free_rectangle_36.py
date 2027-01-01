@@ -139,7 +139,14 @@ class RectangularAreaFillingTests(unittest.TestCase):
         # A visually open box can still be unavailable because the
         # corresponding bearing or unload sequence is impossible.
         # Never force a fictional move for this specific diagnostic.
-        if moved:
+        if moved and after_score>=before_score:
+            # A lower whole-load height legitimately takes precedence over
+            # the old tower-count-first preference.
+            self.assertLess(
+                float((result["Z_mm"]+result["Höhe_mm"]).max()),
+                float((df["Z_mm"]+df["Höhe_mm"]).max())-.5,
+            )
+        elif moved:
             self.assertLess(after_score,before_score)
         else:
             self.assertEqual(after_score,before_score)
