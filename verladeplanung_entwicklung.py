@@ -15705,6 +15705,14 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
 
     with st.expander('6d. Bund-Reihenfolge', expanded=False):
         st.caption('Die Bundfolge kann leicht gelockert werden. Es werden nur ganze Bunde verschoben; ein Bund wird nicht aufgelöst.')
+        if dynamic_length_compare and use_bundles:
+            st.caption(
+                'Dynamische Längsverladung mit Bunden: 0 % = feste Bundfolge. '
+                'Ein Wert über 0 % prüft zusätzlich eine bewährte Bundfenster-'
+                'Verladung und übernimmt sie nur, wenn alle Bunde, Auflagen '
+                'und die Entnahmereihenfolge gültig bleiben. '
+                'Das maximale Bundgewicht bestimmt weiterhin die Bundbildung.'
+            )
         bundle_order_flex_percent = st.number_input(
             'Bund-Reihenfolge lockern %',
             min_value=0,
