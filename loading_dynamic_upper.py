@@ -854,11 +854,10 @@ def distribute_short_parts_on_lower_surfaces(
             float(r["Z_mm"])+float(r["Höhe_mm"])
             for r in original_rows
         )
-        # First run a REAL full upper-group layer search. All movable
-        # short pieces are removed and rebuilt from actual bearing planes,
-        # not merely corrected after creating towers. The entire candidate
-        # must pass geometry, physical, support and sequence vetoes.
-        # Existing dynamic stages below remain the safe fallback.
+        # Full upper-group reconstruction is a SEPARATE complete candidate.
+        # Compare it to the existing proven dynamic postprocessor, not only
+        # to the raw starting arrangement. A broader search may be worse
+        # for another object, and must NEVER replace a better old plan.
         from loading_dynamic_layerwise import rebuild_short_upper_layers
         layered,layer_count,layer_stats=rebuild_short_upper_layers(
             original_rows,deck,ranks,
@@ -866,43 +865,6 @@ def distribute_short_parts_on_lower_surfaces(
             physical=physical,
             min_ratio=max(.65,float(min_support_ratio)),
         )
-        if layer_count:
-            layered_height=max(
-                float(r["Z_mm"])+float(r["Höhe_mm"]) for r in layered
-            )
-            if layered_height<=max_before+.1:
-                output=pd.concat([
-                    output.loc[~mask],pd.DataFrame(layered)
-                ],ignore_index=True,sort=False)
-                shortest=min(float(r["Länge_mm"]) for r in original_rows)
-                short_limit=1.7*shortest
-                report.append({
-                    "Pritsche":pname,
-                    "Höhe vorher mm":round(max_before,1),
-                    "Höhe nachher mm":round(layered_height,1),
-                    "Neu verteilte kurze Elemente":layer_count,
-                    **layer_stats,
-                    "Seitlich umverteilte obere Elemente":0,
-                    "Freie Rechteckflächen genutzt":0,
-                    "Gezielt tiefer platzierte kurze Elemente":0,
-                    "Gemeinsam verschobene obere Reihen-Elemente":0,
-                    "Zusätzliche Flächensuche":bool(extra_area_search),
-                    "Schwerpunkt Y vorher mm":round(
-                        _cog_deviation(original_rows,deck)[1],1
-                    ),
-                    "Schwerpunkt Y nachher mm":round(
-                        _cog_deviation(layered,deck)[1],1
-                    ),
-                    "Max. kurzer Turm vorher":
-                        _max_short_tower_depth(original_rows,short_limit),
-                    "Max. kurzer Turm nachher":
-                        _max_short_tower_depth(layered,short_limit),
-                    "Kurzbauteil-Stapelkontakte vorher":
-                        _short_on_short_links(original_rows,short_limit),
-                    "Kurzbauteil-Stapelkontakte nachher":
-                        _short_on_short_links(layered,short_limit),
-                })
-                continue
         # First jointly rearrange all movable short members. Keep the
         # conservative former single-piece procedure as a tested fallback.
         group_rows, group_moves = _rebuild_upper_layer(
@@ -1012,6 +974,30 @@ def distribute_short_parts_on_lower_surfaces(
             float(r["Z_mm"])+float(r["Höhe_mm"])
             for r in improved
         )
+        use_layered=False
+        if layer_count:
+            layered_height=max(
+                float(r["Z_mm"])+float(r["Höhe_mm"]) for r in layered
+            )
+            def weighted_z(items):
+                total=sum(float(r["Gewicht_kg"]) for r in items)
+                return sum(
+                    (float(r["Z_mm"])+float(r["Höhe_mm"])/2.)
+                    *float(r["Gewicht_kg"]) for r in items
+                )/max(total,1.)
+            if (
+                layered_height < max_after-.1
+                or (
+                    abs(layered_height-max_after)<.1
+                    and weighted_z(layered)+.5 < weighted_z(improved)
+                )
+            ):
+                # Complete candidate has already passed the official
+                # physical, geometry, bearing and unloading validators.
+                improved, moves = layered, layer_count
+                lateral_moves=surface_moves=lowered_roofs=row_moves=0
+                max_after=layered_height
+                use_layered=True
         if moves:
             if max_after > max_before + .1:
                 continue
@@ -1025,6 +1011,9 @@ def distribute_short_parts_on_lower_surfaces(
                 "Höhe vorher mm": round(max_before, 1),
                 "Höhe nachher mm": round(max_after, 1),
                 "Neu verteilte kurze Elemente": moves,
+                "Lagenweise neu verteilte kurze Elemente":
+                    layer_count if use_layered else 0,
+                **(layer_stats if use_layered else {}),
                 "Seitlich umverteilte obere Elemente": lateral_moves,
                 "Freie Rechteckflächen genutzt": surface_moves,
                 "Gezielt tiefer platzierte kurze Elemente": lowered_roofs,
