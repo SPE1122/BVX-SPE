@@ -45,6 +45,7 @@ jobs:
         working-directory: candidate
         run: |
           python -m unittest discover -s tests -p 'test_dynamic_ideal_layerwise_36.py' -v
+          python -m unittest discover -s tests -p 'test_dynamic_bundles_36_weights.py' -v
           python -m unittest discover -s tests -p 'test_flexible_loading.py' -v
           python -m unittest discover -s tests -p 'test_flexible_loading_integration.py' -v
           python -m unittest discover -s tests -p 'test_loading_four_zones.py' -v
