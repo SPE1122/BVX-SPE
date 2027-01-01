@@ -30,6 +30,9 @@ class RealPipelineLateralTest(unittest.TestCase):
         ), patch(
             "loading_dynamic_surface_fill.fill_lower_and_side_rectangles",
             side_effect=lambda rows, deck, ranks, **k: (rows, 0),
+        ), patch(
+            "loading_dynamic_layerwise.rebuild_short_upper_layers",
+            side_effect=lambda rows, deck, ranks, **k: (rows, 0, {}),
         ):
             before, _, before_decks, before_trips, before_units = _plan()
         after, _, decks, trips, units = _plan()
@@ -47,9 +50,10 @@ class RealPipelineLateralTest(unittest.TestCase):
         self.assertEqual(len(after),36)
         self.assertTrue(report)
         self.assertGreater(
-            int(report[0]["Seitlich umverteilte obere Elemente"])
+            int(report[0].get("Lagenweise neu verteilte kurze Elemente",0))
+            + int(report[0]["Seitlich umverteilte obere Elemente"])
             + int(report[0]["Freie Rechteckflächen genutzt"]),0,
-            "Neither upper area stage changed the full plan",
+            "No full upper-layer or lateral stage changed the plan",
         )
         self.assertGreater(int(moved.sum()),0)
         self.assertEqual(
