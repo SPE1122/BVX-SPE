@@ -7827,6 +7827,54 @@ def create_variant_a_loading_plan(
                 max_unsupported_length_percent=max_unsupported_length_percent,
                 max_unsupported_side_percent=max_unsupported_side_percent,
             )
+            # The existing user setting 'Bund-Reihenfolge lockern %' also
+            # applies to this independent dynamic scheme when bundles are
+            # enabled. At 0% the former strict search is unchanged.
+            # Positive values try only whole-bundle permutations within
+            # the selected lookahead window, with original unload order
+            # and complete physical/safety validation.
+            if bool(use_bundles) and float(bundle_order_flex_percent)>0:
+                from loading_dynamic_bundle_flex import try_dynamic_bundle_order_flex
+                alternate,alternate_summary,alternate_reason=try_dynamic_bundle_order_flex(
+                    physical_order,platform_row,
+                    percent=float(bundle_order_flex_percent),
+                    calculate=calculate_dynamic_longitudinal,
+                    calculate_kwargs=dict(
+                        init_platform_state=init_platform_state,
+                        can_place_stable=can_place_stable,
+                        commit_place=commit_place,
+                        find_geometry_conflicts=find_geometry_conflicts,
+                        support_chain_issues=_pinned_manual_support_chain_issues,
+                        physical_conflicts=_pinned_manual_physical_conflicts,
+                        recompute_summary=recompute_summary_from_placements,
+                        base_default=base_default,
+                        layer_default=layer_default,
+                        gap_default=gap_default,
+                        min_support_ratio=compaction_planning_support_ratio,
+                        prevent_wide_on_narrow=prevent_wide_on_narrow,
+                        max_unsupported_length_mm=max_unsupported_length_mm,
+                        max_unsupported_side_mm=max_unsupported_side_mm,
+                        max_unsupported_length_percent=max_unsupported_length_percent,
+                        max_unsupported_side_percent=max_unsupported_side_percent,
+                    ),
+                    geometry=find_geometry_conflicts,
+                    support_chain=_pinned_manual_support_chain_issues,
+                    physical=_pinned_manual_physical_conflicts,
+                    recompute_summary=recompute_summary_from_placements,
+                )
+                if alternate is not None and not alternate.empty:
+                    alternate_height=float(
+                        (alternate['Z_mm']+alternate['Höhe_mm']).max()
+                    )
+                    current_height=(
+                        float((dynamic['Z_mm']+dynamic['Höhe_mm']).max())
+                        if dynamic is not None and not dynamic.empty
+                        else float('inf')
+                    )
+                    if alternate_height<current_height-.1:
+                        dynamic,dynamic_summary,dynamic_reason=(
+                            alternate,alternate_summary,alternate_reason
+                        )
             reason = ''
             if dynamic.empty:
                 reason = str(dynamic_reason)
@@ -15639,7 +15687,7 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
             value=0,
             step=5,
             disabled=not use_bundles,
-            help='Wirkt nur bei aktiver Bundbildung. Es werden ausschliesslich ganze Bunde verschoben; Einzelteile werden damit nicht umsortiert.'
+            help='Nur bei aktiver Bundbildung. Auch in der Dynamischen Längsverladung (Test): ganze Bunde werden innerhalb eines begrenzten Suchfensters geprüft. Original-Reihenfolge, Auflage und Sicherheit müssen gültig bleiben. 0 % = strenge Reihenfolge.'
         )
         effective_bundle_order_flex_percent = float(bundle_order_flex_percent) if use_bundles else 0.0
         if not use_bundles:
