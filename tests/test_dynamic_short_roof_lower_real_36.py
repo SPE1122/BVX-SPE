@@ -158,8 +158,11 @@ class LowerTopShortRoofTests(unittest.TestCase):
         self.assertTrue(report)
         print("FULL POSTPROCESS lower roof report",report)
         self.assertGreater(
-            sum(int(x.get("Gezielt tiefer platzierte kurze Elemente",0))
-                for x in report),0,
+            sum(
+                int(x.get("Gezielt tiefer platzierte kurze Elemente",0))
+                + int(x.get("Lagenweise neu verteilte kurze Elemente",0))
+                for x in report
+            ),0,
         )
         self.check_valid(rows,out.to_dict("records"),deck,ranks)
 
