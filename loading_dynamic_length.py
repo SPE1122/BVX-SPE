@@ -114,20 +114,37 @@ def _calculate_variable_longitudinal(
         ground = []
         if width <= half + .01:
             for lane in (0, 1):
-                x = lane_cursor[lane]
+                cursor_x = lane_cursor[lane]
                 y = (half - width) / 2. + lane * half
-                if x + length <= deck_end + .01:
-                    projected = list(lane_cursor)
-                    projected[lane] = x + length + gap
-                    # Prefer balanced lanes and the same ground-plane layer.
-                    score = (max(projected), abs(projected[0] - projected[1]),
-                             float(lane), float(x))
-                    ground.append((score, x, y, lane))
+                xs = [cursor_x]
+                if length > deck_length + .01:
+                    # Deck coordinates include the permitted rear overhang
+                    # BEFORE the actual deck. Starting a 8000-mm bundle at
+                    # X=rear on a 7600-mm deck always overruns by 400 mm,
+                    # even if 2000 mm of rear overhang is allowed.
+                    # Slide the *whole* unit into the real permitted span.
+                    # can_place_stable still vetoes collision and support.
+                    x_rear = max(0., deck_end - length)
+                    if x_rear < cursor_x - .01:
+                        xs.append(x_rear)
+                for x in xs:
+                    if x + length <= deck_end + .01:
+                        projected = list(lane_cursor)
+                        projected[lane] = max(cursor_x, x + length + gap)
+                        score = (max(projected), abs(projected[0] - projected[1]),
+                                 float(lane), float(x))
+                        ground.append((score, x, y, lane))
         else:
-            x = max(lane_cursor)
-            if x + length <= deck_end + .01:
-                ground.append(((x + length + gap, 0., 2., x),
-                               x, (deck_width - width) / 2., 2))
+            cursor_x = max(lane_cursor)
+            xs = [cursor_x]
+            if length > deck_length + .01:
+                x_rear = max(0., deck_end - length)
+                if x_rear < cursor_x - .01:
+                    xs.append(x_rear)
+            for x in xs:
+                if x + length <= deck_end + .01:
+                    ground.append(((max(cursor_x, x + length + gap), 0., 2., x),
+                                   x, (deck_width - width) / 2., 2))
         ground.sort(key=lambda item: item[0])
         found = None
         for _, x, y, lane in ground:

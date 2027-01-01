@@ -7827,6 +7827,79 @@ def create_variant_a_loading_plan(
                 max_unsupported_length_percent=max_unsupported_length_percent,
                 max_unsupported_side_percent=max_unsupported_side_percent,
             )
+            # Optional existing UI control: Bund-Reihenfolge lockern %.
+            # Previously dynamic loading ignored this setting completely.
+            # With a positive percentage compare the proven standard
+            # bundle-window search against the new dynamic bundle result,
+            # using WHOLE bundles only. Never reorder individual parts or
+            # skip the original unload-order and physical checks.
+            if (
+                bool(use_bundles)
+                and float(bundle_order_flex_percent or 0.) > 0.
+                and block_units_top['Typ'].astype(str).eq('Bund').any()
+            ):
+                alternative, _ = create_loading_plan(
+                    physical_order, platform_df,
+                    base_wood_height=base_default,
+                    layer_spacer_height=layer_default,
+                    gap_length=gap_default,
+                    allow_beside=allow_beside,
+                    allow_stack=allow_stack,
+                    allow_rotation=allow_rotation,
+                    bundle_order_flex_percent=bundle_order_flex_percent,
+                    prevent_wide_on_narrow=prevent_wide_on_narrow,
+                    min_support_width_ratio=compaction_planning_support_ratio,
+                    max_unsupported_length_mm=max_unsupported_length_mm,
+                    max_unsupported_side_mm=max_unsupported_side_mm,
+                    max_unsupported_length_percent=max_unsupported_length_percent,
+                    max_unsupported_side_percent=max_unsupported_side_percent,
+                    prefer_length_before_stack=prefer_length_before_stack,
+                    prefer_support_quality=prefer_support_quality,
+                )
+                expected_ids = sorted(
+                    block_units_top['Einheit_ID'].astype(str).tolist()
+                )
+                # Original *physical* ranks: the optional search may move
+                # bundles sideways but never bury an earlier-unload bundle.
+                from loading_shelf_search import _respects_order
+                original_ranks = {
+                    str(u['Einheit_ID']): index
+                    for index, (_, u) in enumerate(physical_order.iterrows())
+                }
+                alternative_real = (
+                    alternative[alternative['Typ'].apply(_is_real_load_type_value)]
+                    if alternative is not None and not alternative.empty
+                    else pd.DataFrame()
+                )
+                alternative_safe = (
+                    not alternative_real.empty
+                    and sorted(_loaded_block_unit_ids(alternative_real)) == expected_ids
+                    and _respects_order(alternative_real, original_ranks)
+                    and _loading_platform_geometry_safe(alternative, platform_row)
+                    and _pinned_manual_support_chain_issues(
+                        alternative, platform_df
+                    ).empty
+                    and _pinned_manual_physical_conflicts(alternative).empty
+                )
+                dynamic_safe = (
+                    not dynamic.empty
+                    and sorted(_loaded_block_unit_ids(dynamic)) == expected_ids
+                    and _loading_platform_geometry_safe(dynamic, platform_row)
+                )
+                if alternative_safe and (
+                    not dynamic_safe
+                    or _loading_layout_quality(alternative, platform_row)['score']
+                    < _loading_layout_quality(dynamic, platform_row)['score'] - 1.
+                ):
+                    dynamic = alternative
+                    dynamic_summary = recompute_summary_from_placements(
+                        dynamic, platform_df
+                    )
+                    dynamic_reason = (
+                        'Bund-Reihenfolge lockern '
+                        f'{float(bundle_order_flex_percent):g} %: '
+                        'geprüfte Bundfenster-Variante übernommen'
+                    )
             reason = ''
             if dynamic.empty:
                 reason = str(dynamic_reason)
@@ -15632,6 +15705,14 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
 
     with st.expander('6d. Bund-Reihenfolge', expanded=False):
         st.caption('Die Bundfolge kann leicht gelockert werden. Es werden nur ganze Bunde verschoben; ein Bund wird nicht aufgelöst.')
+        if dynamic_length_compare and use_bundles:
+            st.caption(
+                'Dynamische Längsverladung mit Bunden: 0 % = feste Bundfolge. '
+                'Ein Wert über 0 % prüft zusätzlich eine bewährte Bundfenster-'
+                'Verladung und übernimmt sie nur, wenn alle Bunde, Auflagen '
+                'und die Entnahmereihenfolge gültig bleiben. '
+                'Das maximale Bundgewicht bestimmt weiterhin die Bundbildung.'
+            )
         bundle_order_flex_percent = st.number_input(
             'Bund-Reihenfolge lockern %',
             min_value=0,
