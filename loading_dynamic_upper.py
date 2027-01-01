@@ -998,6 +998,35 @@ def distribute_short_parts_on_lower_surfaces(
                 lateral_moves=surface_moves=lowered_roofs=row_moves=0
                 max_after=layered_height
                 use_layered=True
+        # A full layer search on the raw dynamic draft can only lower
+        # a 2240-mm plan to 1880 mm, while the legacy safe planner first
+        # creates a better 1700-mm bearing structure. Rebuild the entire
+        # upper group AGAIN on that accepted 1700-mm structure: this is
+        # how the desired 1520-mm, left-filled arrangement becomes
+        # physically reachable in the actual Streamlit workflow.
+        #
+        # This is a separate fully checked candidate, not an uncontrolled
+        # chain of changes or a hidden second complete Fuhren search.
+        if moves and not use_layered and max_after < max_before-.1:
+            second_rows,second_moves,second_stats=rebuild_short_upper_layers(
+                improved,deck,ranks,
+                geometry=geometry,support_chain=support_chain,
+                physical=physical,
+                min_ratio=max(.65,float(min_support_ratio)),
+            )
+            if second_moves:
+                second_height=max(
+                    float(r["Z_mm"])+float(r["Höhe_mm"])
+                    for r in second_rows
+                )
+                if second_height < max_after-.1:
+                    improved=second_rows
+                    max_after=second_height
+                    layer_count=second_moves
+                    layer_stats=second_stats
+                    moves=second_moves
+                    lateral_moves=surface_moves=lowered_roofs=row_moves=0
+                    use_layered=True
         if moves:
             if max_after > max_before + .1:
                 continue
