@@ -7289,7 +7289,11 @@ def create_variant_a_loading_plan(
     def _build_units_for_part_block(
         parts_block: pd.DataFrame, unit_start: int, block_name: str,
         trial_bundle_weight: Optional[float] = None,
+        *, uniform_footprint: bool = False,
     ) -> pd.DataFrame:
+        match_attrs = list(same_attrs or [])
+        if uniform_footprint:
+            match_attrs = list(dict.fromkeys(match_attrs + ['Länge_mm', 'Breite_mm']))
         units = build_loading_units(
             parts_block,
             use_bundles=use_bundles,
@@ -7304,7 +7308,7 @@ def create_variant_a_loading_plan(
             same_quality=same_quality,
             same_profile=same_profile,
             label_attr=label_attr,
-            same_attrs=same_attrs,
+            same_attrs=match_attrs,
         )
         if units is None or units.empty:
             return pd.DataFrame()
@@ -7317,6 +7321,12 @@ def create_variant_a_loading_plan(
         units['Pritschenblock'] = block_name
         units['Logische_Reihenfolge_im_Block'] = list(range(1, len(units) + 1))
         units['Bundbildung'] = 'V21 nach geprüftem Pritschenblock / von oben nach unten'
+        if uniform_footprint:
+            units['Bundbildung'] += ' / Dynamischer Vergleich: gleiche Länge/Breite'
+        if trial_bundle_weight is not None and float(trial_bundle_weight) < float(max_bundle_weight):
+            units['Warnung'] = units['Gewicht_kg'].apply(
+                lambda weight: 'über max. Bundgewicht' if float(weight) > float(max_bundle_weight) else ''
+            )
         return units
 
     def _loaded_block_unit_ids(placements: pd.DataFrame) -> List[str]:
@@ -7832,6 +7842,7 @@ def create_variant_a_loading_plan(
                 max_unsupported_side_mm=max_unsupported_side_mm,
                 max_unsupported_length_percent=max_unsupported_length_percent,
                 max_unsupported_side_percent=max_unsupported_side_percent,
+                allow_bundle_surface_retry=bool(use_bundles and float(bundle_order_flex_percent) > 0.),
             )
             # The existing user setting 'Bund-Reihenfolge lockern %' also
             # applies to this independent dynamic scheme when bundles are
@@ -7862,6 +7873,7 @@ def create_variant_a_loading_plan(
                         max_unsupported_side_mm=max_unsupported_side_mm,
                         max_unsupported_length_percent=max_unsupported_length_percent,
                         max_unsupported_side_percent=max_unsupported_side_percent,
+                        allow_bundle_surface_retry=True,
                     ),
                     geometry=find_geometry_conflicts,
                     support_chain=_pinned_manual_support_chain_issues,
@@ -8330,13 +8342,31 @@ def create_variant_a_loading_plan(
             nonlocal best_n, best_units, best_loaded, best_summary
             nonlocal best_bundle_limit, tests_done, failed_candidates
             part_block = parts_df.iloc[:n].copy().reset_index(drop=True)
-            for trial_weight in trial_weights:
+            trials = [(w, False) for w in trial_weights]
+            if (dynamic_length_compare and use_bundles
+                    and float(bundle_order_flex_percent) > 0.
+                    and float(part_block['Länge_mm'].max()) > float(platform_row['Länge_mm']) + .01):
+                max_single = float(part_block['Gewicht_kg'].max())
+                uniform_targets = list(dict.fromkeys(
+                    min(float(max_bundle_weight), max(max_single, float(max_bundle_weight)*factor))
+                    for factor in (1., .9, .8, .65)
+                ))
+                # Plan new uniform-footprint bundles before trying smaller
+                # mixed bundles. Max weight is still the user-defined cap.
+                trials = [trials[0]] + [(w, True) for w in uniform_targets] + trials[1:]
+            seen = set()
+            for trial_weight, uniform_footprint in trials:
                 block_units = _build_units_for_part_block(
-                    part_block,unit_start,platform_label,trial_weight
+                    part_block,unit_start,platform_label,trial_weight,
+                    uniform_footprint=uniform_footprint,
                 )
                 if block_units.empty:
                     failed_candidates += 1
                     continue
+                signature = tuple(block_units['Bauteile_Liste'].astype(str))
+                if signature in seen:
+                    continue
+                seen.add(signature)
                 tests_done += 1
                 ok, loaded, summary = _pack_block_units_on_platform(
                     block_units,platform_row
@@ -15729,7 +15759,7 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
         elif dynamic_length_compare and effective_bundle_order_flex_percent > 0:
             st.caption(
                 'Dynamische Bundoptimierung aktiv: begrenzte Umordnung ganzer '
-                'Bunde und bei Bedarf kleinere Bündel. Das eingestellte '
+                'Bunde und bei Bedarf kleinere Bündel mit gleicher Länge/Breite. Das eingestellte '
                 'maximale Bundgewicht wird niemals überschritten.'
             )
 

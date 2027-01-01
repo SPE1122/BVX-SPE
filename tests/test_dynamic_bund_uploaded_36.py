@@ -13,6 +13,7 @@ import zlib
 
 import pandas as pd
 import verladeplanung_entwicklung as app
+from loading_shelf_search import _respects_order
 from loading_dynamic_bundle_flex import bundle_order_candidates
 
 _DATA = "eNrFmMFu4zYQhl9FMNBTCUckLcnqzekm6WKzu+lmkwCFAUG2aZmwTBkUFS9c9E16zDPsaW9+sQ4pm7LpFIWUQw3EGpHiP0NyPtGTP3uMiyydsIt1KlXZn5bPvV9678WMfUP3avdjukSf0hVDl2mlGM9FtVoxie7g2fczuCwvHgRX6E4Wc56jzxMm5/nuZbpg6PcqzbnavSj0UDKZjJSSfFKphKDb3YvIWLJaoUvJuDLWb7vvC2M8Fnm1YiJZUXTDNny6UMkyQzdX9+iT7N/dorvLscAIo6t3D7+O0NWsmqYXGDUGfHDg+30fYULNZai//T6lBMYN4v5gEKBRnmdsBTMHJTwWxBEkqDHaChItSB1BihqjrSDVggNHcIAao63gQAsGjmCAGqOtYKAFQ0cwRI3RVjDUgpEjGKHGaCsYacGhIzhEjdFWcKgFY0cwRo3RVjDWgth3M9tHR1br3PaN6BkuDS9dgDHEYBcZbJnBHaDBhhrsYoMtN7gDONiQg110sGUHd4AHG3qwiw+2/OAOAGFDEHYRwpYh3AEibCjCLkbYcoRrkGiI8bloFMeDKBggGsT9KKQxifef8NiF4Qq7YGFLFh6+2YUhDbuoYcsajt/swrBHXPaIZY/4b3VBDInEJZFYEgl+s4v6JDs7ypqz7JRLnwRHLkgURpCEZNAPaHRynBkyiUsmsWQS2knWsElcNollkww6yRo6iUsnsXSSms6hvwfJb9YZ9yMyRFEU9U+W1aBJXDSJRZOEbRUNl8TlklguSdRW0WBIXAyJxZAM2yoa6ohLHbHUkbitooGMupBRCxk9hex0w8MwJCQOQCXuD31KTjadGrioCxe1cFHcWdpARV2oqIWKks7S9Q/Fs1+KzU9F2lnawEVduKiFiw46SxvAqAsYtYDRoLO0IY26pFFLGg07SxvkesjWOsVa8UIcqp1rKEMylrEJE1DJ8ELWdct1tZBM1I+iJ85mTC6KHGqTCS+TNM9ZmTwzmaczGHavZKpYxqFQYuUUxkGtIzK4gWppCdZYfJUVg+Lg9sOTVxZ5gcz9Yyp5KhTzRmjcu+LCg+6+98SE8ISufTzjxlunZamQt+Fy5sEUvI0umyST3kHNY3LLqkz1xz3wycs1Z/mGSRBey92PORN7/xiNxMKUX3JbZa/E8EeVzdOFEfN+9uzDyJtDJKWXMQVLoh++geuWCQ/WbPdd8UxBUBJWQkewd0bRqJrnnOnx557uC6gxJSybKNeFVBdfOZtPmIJpikp6sLAbBg/oucJizJsdqh0c7eU6T9W8kCu7m8fbBtupYD9g074wDpd5ATnRtApd2prtB6VXC9OP6bfEFqf65qgqvYKYYEB9f9DUHbu/oRBepCJLngspzNCmacFhCYRu+wCLARm1TZgswdttWjuHPMi1ud3wOnTdYQa8k0zfx36i866aqCbB7Kj0kPV6wJdKTyhdKv5c22LGp0tmu8SiYPXUDuEfpn5ZiVmSVvMEGldprjMdAocdE+ijvpYq0f8eUNtJ/fxPZnH0PkGx30x2v6T/0lvC0BxWD/p1qkD4MpkwnjzWWMHOCogSmiB7pstSr7Ne8ubhe52OGRsLi5UhrE63KDSnEql/QpBhfUYF+yOrvhya4GJeJAP9dZ3mJTvhCDXNcNY1otYXDfZi+s+0fIIsFoXSWQwxe4eQx+KEwP8Ml5yF+7/FevTyaBfxvqVL0I7HNqHbdw9230Ovxq2DPIq77qPdU8Px2SLy3l//AK2Pf/E="
@@ -34,7 +35,7 @@ def exact_diagnostic_frames():
             if col in df.columns:
                 df[col]=df[col].astype(str).str.lower().eq("true")
     defaults={
-        "Holzdichte":500.0,"Max_Bundgewicht":2500.,
+        "Holzdichte":450.0,"Max_Bundgewicht":2500.,
         "Standard_Kantholz_erste_Lage":80.,
         "Standard_Einlage_zwischen_Lagen":40.,
         "Standard_Einlage_allgemein":0.,
@@ -45,6 +46,7 @@ def exact_diagnostic_frames():
 
 def plan(max_bundle_weight,flex_percent):
     parts,options,platforms,standards=exact_diagnostic_frames()
+    standards["Max_Bundgewicht"] = float(max_bundle_weight)
     return app.create_variant_a_loading_plan(
         parts,options,platforms,standards,
         allow_beside=True,allow_stack=True,allow_rotation=False,
@@ -99,23 +101,47 @@ class BundDiagnosticsRegression(unittest.TestCase):
               "flex25",selected_count,"fuhren",len(logs),len(l2))
         self.assertEqual(int(units["Anzahl_Bauteile"].sum()),36)
         self.assertEqual(int(u2["Anzahl_Bauteile"].sum()),36)
-        self.assertGreater(baseline_count,24,"8m bearer remains unplaceable")
-        self.assertGreaterEqual(selected_count,baseline_count,
-                                "Optional flex must not lose pieces")
-        # The user's 2500kg maximum is a CAP, not a command to create
-        # 9-piece high bundles. Optional search must be able to choose
-        # smaller safe bundles and attain the same single trip as 1500kg.
-        self.assertEqual(len(l2),1,"User's optional Bundoptimierung needs one Fuhre")
-        self.assertTrue(all(
-            float(weight)<=float(max_weight)+.01
-            for weight in u2["Gewicht_kg"]
-        ))
-        self.assertTrue(app.find_geometry_conflicts(base,decks).empty)
-        self.assertTrue(app._pinned_manual_support_chain_issues(base,decks).empty)
-        self.assertTrue(app._pinned_manual_physical_conflicts(base).empty)
-        self.assertTrue(app.find_geometry_conflicts(improved,p2).empty)
-        self.assertTrue(app._pinned_manual_support_chain_issues(improved,p2).empty)
-        self.assertTrue(app._pinned_manual_physical_conflicts(improved).empty)
+        self.assertEqual(baseline_count,36)
+        self.assertEqual(selected_count,36)
+        expected_parts=exact_diagnostic_frames()[0]["Bauteilnummer"].astype(str).tolist()
+        for flex,rows,platforms,log,blocks in ((0,base,decks,logs,units),(25,improved,p2,l2,u2)):
+            real=rows[rows["Typ"].isin(["Bund","Bauteil"])]
+            if flex == 0:
+                # The already fixed strict mode stays exactly as before.
+                self.assertEqual(len(platforms),2)
+                self.assertEqual(len(log),1 if max_weight==1500. else 2)
+            else:
+                self.assertEqual(len(platforms),1)
+                self.assertEqual(len(log),1)
+                self.assertEqual(set(real["Pritsche"]),{"F01 Anhänger"})
+            self.assertEqual(sorted(real["Einheit_ID"]),sorted(blocks["Einheit_ID"]))
+            actual=[part for value in blocks["Bauteile_Liste"] for part in value.split("|")]
+            self.assertEqual(actual,expected_parts)  # strict, complete source sequence
+            self.assertTrue((real["Gewicht_kg"] <= max_weight + .01).all())
+            self.assertTrue((blocks["Gewicht_kg"] <= max_weight + .01).all())
+            self.assertAlmostEqual(float(real["Gewicht_kg"].sum()),
+                                   float(exact_diagnostic_frames()[0]["Gewicht_kg"].sum()),places=0)
+            self.assertTrue(app.find_geometry_conflicts(rows,platforms).empty)
+            self.assertTrue(app._pinned_manual_support_chain_issues(rows,platforms).empty)
+            self.assertTrue(app._pinned_manual_physical_conflicts(rows).empty)
+            for pname, group in real.groupby("Pritsche"):
+                ranks={str(r["Einheit_ID"]):-int(r["Logische_Reihenfolge_im_Block"])
+                       for _,r in blocks[blocks["Pritschenblock"].eq(pname)].iterrows()}
+                self.assertTrue(_respects_order(group,ranks))
+            if flex == 0:
+                continue
+            self.assertTrue(app.compute_loading_warnings(rows,platforms).empty)
+            # Do not rely on the footprint of a long mixed-dimension bundle
+            # as a virtual full top bearing surface.
+            for _,row in blocks[blocks["Typ"].eq("Bund")].iterrows():
+                for col,dim in (("Einzellängen_mm","Länge_mm"),("Einzelbreiten_mm","Breite_mm")):
+                    sizes=[float(v) for v in row[col].split("|")]
+                    self.assertEqual(len(sizes),int(row["Anzahl_Bauteile"]))
+                    self.assertTrue(all(abs(v-float(row[dim]))<=.1 for v in sizes))
+            height=float((real["Z_mm"]+real["Höhe_mm"]).max())
+            self.assertLessEqual(height,1920.1 if max_weight==1500. else 2100.1)
+            print("BUND SAFE",max_weight,"units",len(real),"decks",len(platforms),"height",height)
+
 
 
 if __name__=="__main__":
