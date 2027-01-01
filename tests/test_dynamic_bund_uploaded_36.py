@@ -1,0 +1,114 @@
+"""Regression on BOTH uploaded 2027-01-01 BVX diagnosis archives.
+
+Anonymisierte Eingabe-CSV mit unveränderten Geometrie-/Gewichtswerten. Prior development
+branch loaded only 24/36 when bundling was active, regardless of max Bund
+weight 1500kg or 2500kg. Compare strict 0% and optional 25% with physical,
+geometry, and bearing validators; never split bundles invisibly.
+"""
+import base64
+import io
+import json
+import unittest
+import zlib
+
+import pandas as pd
+import verladeplanung_entwicklung as app
+
+_DATA = "eNq9mM1u4zYQx19lEaA3wisO9dlbgibbxWZTNtlNLgEE2aZl1TIVUFSySNE36THP0FNvfrGOPulkQ7R0gBpwJHGG/xl+/EZmfj8ShcyzuXh/lyldzxb1/dGPRx/lUnwjV3r392JDLrKtICdZo0VRyma7FYpw9P24xMvm/VdZaMJVtSpK8stcqFW5e1qsBfm1ycpC7540+VoLlR5rrYp5o1Mg57snmYt0uyUnShS6u/t599e6u7muymYrZLpl5IN4KBZrnW5y8uH0ilyoGT8n/ORWUkLJpVgJJeRjNf9NbDT5grmlHiUcvzdC6ZSS9kMDz5t5hALrLnH715sxBijhJzPfD0bvsdutBJs6oDr0buCoDpM6s6kzVGe9G3NUZ5O6b1P3Ud3v3XxHdX9SD2zqAaoP/oGjejCphzb1ENXD3i10VA8n9cimHqF61LtFjurRpB7b1GNUj3u32FE9ntQTm3qC6knvljiqJ5M69SzyaOD47f08V548E8DGKxo4HcFzBtYQS23IooHTkT1XZqmBltqoRQOnI36u2FLDLbWBiwZORwJdyaUGXWpjFw2cjj1c4aWGXmrDFw2cjhy68ksNwNRGMBo4HVHsEWYhpd8HiJLEjwKfsCCZRSFLIBk+4RTOEE1tSKOB05HN+G3hDOLUxjgaOB1hTd4WzjAPNubRwGFAF7w3hQNTAcBWAdDAYQAZ6NvC7b3BbfUADRzGV/jzeuBBsBcOojBCYsCfBSwyb3FTEcBWEdDAYQAbmHsIUxPAVhPQwGFAG3z3EKYqgK0qoIHD0AP6qhB7A7SeWRc6iyAmURTNzDKYkgC2koAGDkMPCJ3UTT0AWz1AA4cBZIic1A3+YMMfDRwGbiF2Uje0g412NHAYMIXESd3AzWxwo4GzgUr2HO7nGycMQ4AkQNFkFnsMzOZhBmpmgxoNnA00MnpYGAMzs8GMBs4GIhkcFmbvd7kNaDRwNv4wZ4eFMVAzG9Ro4Gwgk/mHhTFgMxvYaOBs6MGCw8IYwpmNcDRwNuxNFh4WxqB+RKZDanWni0qOx9QzPD/mIhdzIfEIWlSqP3CeNWtMqHclN4VYCrWuSjxUzos6zcpS1Om9UGW2xG5XWmVa5AWecEW9wH54SJU5PuAxd4N3t/KLagQe4M4/3byrq7Ii3fN1popMavHumJDBhZJjue6Otuqxya1ujBw3q7LArNVrPntjvSszvarUdhrt/rBwuBrzxUFdigIvq6rMhWmV7Zm9mx5UevXE/Tn7lk6n7vZh77h9irOKHfrnUbM17P7EE/46k3l6XynZdTVN6wJHIdu2TzgenPHHVKgao51nffDTQpbt7eND0afeGroOPynRPide2q5LM9dmAaZeuHA5NhZdh8umHVC20cV9fy+XxWIjJpNcV6If2pj+OPSTRi7TrFml2LjNynYnYOK4RST53F5rnbb/99CP897/h25yVvggVGoGO0ypxVpj1xJnD+3tamP6Kp2LIr3utx2urMQssQk3wGJTt/PcTrlxxm3ZrsCtnLZdtwP7HROF3bsA+pc+xP2bIRheFP1lbMJLh5rf/jnLyloQYm7xrWKEJn0WDALtt2u5aNQ7WemHdppz3KlDmrfy2Zb/1xThuxT/1/z2CHXLcmj5r4m+iOKS7lQa6Msy8WqubWJ7ufY25rbsL+I4ZHv0xz/gteD/"
+
+
+def exact_diagnostic_frames():
+    raw=json.loads(zlib.decompress(base64.b64decode(_DATA)).decode())
+    parts=pd.read_csv(io.StringIO(raw["eingabe/parts.csv"]),
+                      keep_default_na=False)
+    options=pd.read_csv(io.StringIO(raw["eingabe/options.csv"]),
+                        keep_default_na=False)
+    platforms=pd.read_csv(io.StringIO(raw["eingabe/platforms.csv"]),
+                          keep_default_na=False)
+    for df in (options,platforms):
+        for col in ("Freigegeben","Wiederholen_bis_alles_verladen",
+                    "Freigabe","Drehen_90_erlaubt","Runge_aktiv",
+                    "Breite_Bund_auf_schmal_verhindern",
+                    "Auflager_bei_Verladeplanung_beruecksichtigen"):
+            if col in df.columns:
+                df[col]=df[col].astype(str).str.lower().eq("true")
+    defaults={
+        "Holzdichte":500.0,"Max_Bundgewicht":2500.,
+        "Standard_Kantholz_erste_Lage":80.,
+        "Standard_Einlage_zwischen_Lagen":40.,
+        "Standard_Einlage_allgemein":0.,
+        "Längenversatz_je_Lage":100.,
+    }
+    return parts,options,platforms,defaults
+
+
+def plan(max_bundle_weight,flex_percent):
+    parts,options,platforms,standards=exact_diagnostic_frames()
+    return app.create_variant_a_loading_plan(
+        parts,options,platforms,standards,
+        allow_beside=True,allow_stack=True,allow_rotation=False,
+        center_geometric=True,max_fuhren=50,
+        use_bundles=True,max_bundle_weight=max_bundle_weight,
+        bundle_spacer_height=40.,general_spacer_height=0.,
+        same_height=False,same_width=False,
+        same_quality=False,same_profile=False,
+        label_attr="Bauteilnummer",same_attrs=[],
+        bundle_order_flex_percent=flex_percent,
+        prevent_wide_on_narrow=True,min_support_width_ratio=.35,
+        max_unsupported_length_percent=0.,
+        max_unsupported_side_percent=0.,
+        fuhre_split_attr="Aus",fill_remainder_next_group=False,
+        prefer_stable_option=True,dynamic_length_compare=True,
+        enable_area_search=False,prefer_support_quality=True,
+        enable_multilayer_compaction=False,
+        avoid_unnecessary_overhang=False,
+    )
+
+
+class BundDiagnosticsRegression(unittest.TestCase):
+    def test_1500kg_bund_weight_is_not_reason_to_leave_12_parts_out(self):
+        self._check_case(1500.)
+
+    def test_2500kg_bund_weight_is_not_reason_to_leave_12_parts_out(self):
+        self._check_case(2500.)
+
+    def _check_case(self,max_weight):
+        base,summary,decks,logs,units=plan(max_weight,0.)
+        improved,s2,p2,l2,u2=plan(max_weight,25.)
+        def count_loaded(df):
+            real=df[df["Typ"].astype(str).isin(["Bund","Bauteil"])]
+            actual=real[real["Pritsche"].astype(str)!="NICHT VERLADEN"]
+            return int(actual["Anzahl_Bauteile"].sum())
+        baseline_count=count_loaded(base)
+        selected_count=count_loaded(improved)
+        print("BUND DIAG",max_weight,"strict",baseline_count,
+              "flex25",selected_count,"fuhren",len(logs),len(l2))
+        self.assertEqual(int(units["Anzahl_Bauteile"].sum()),36)
+        self.assertEqual(int(u2["Anzahl_Bauteile"].sum()),36)
+        self.assertGreater(baseline_count,24,"8m bearer remains unplaceable")
+        self.assertGreaterEqual(selected_count,baseline_count,
+                                "Optional flex must not lose pieces")
+        # The user's 2500kg maximum is a CAP, not a command to create
+        # 9-piece high bundles. Optional search must be able to choose
+        # smaller safe bundles and attain the same single trip as 1500kg.
+        self.assertEqual(len(l2),1,"User's optional Bundoptimierung needs one Fuhre")
+        if max_weight>=2500.:
+            self.assertTrue(
+                u2["Bundbildung"].astype(str)
+                    .str.contains("Bundlimit optimiert").any(),
+                "Must show which smaller bundle cap was chosen",
+            )
+        self.assertTrue(all(
+            float(weight)<=float(max_weight)+.01
+            for weight in u2["Gewicht_kg"]
+        ))
+        self.assertTrue(app.find_geometry_conflicts(base,decks).empty)
+        self.assertTrue(app._pinned_manual_support_chain_issues(base,decks).empty)
+        self.assertTrue(app._pinned_manual_physical_conflicts(base).empty)
+        self.assertTrue(app.find_geometry_conflicts(improved,p2).empty)
+        self.assertTrue(app._pinned_manual_support_chain_issues(improved,p2).empty)
+        self.assertTrue(app._pinned_manual_physical_conflicts(improved).empty)
+
+
+if __name__=="__main__":
+    unittest.main()
