@@ -82,6 +82,66 @@ class IdealLayerwise36(unittest.TestCase):
         self.assertGreaterEqual(_left_short(candidate,deck),14)
         self._check_safety(rows,candidate,deck,ranks)
 
+    def test_latest_live_diagnostic_after_old_compaction_can_still_rebuild(self):
+        # The user's Jan-01 diagnostic already contains five accepted
+        # earlier moves. A golden test on the previous untouched 1700-mm
+        # geometry was insufficient: here are the exact changed X/Y/Z
+        # positions from the latest live Streamlit output.
+        rows,deck,ranks=last_user_case()
+        updates={
+            "E0002":(7111.,1270.,800.),
+            "E0003":(2100.,25.,1520.),
+            "E0004":(3600.,25.,1520.),
+            "E0005":(5100.,25.,1520.),
+            "E0006":(6600.,25.,1520.),
+        }
+        for row in rows:
+            if row["Einheit_ID"] in updates:
+                row["X_mm"],row["Y_mm"],row["Z_mm"]=updates[row["Einheit_ID"]]
+        self.assertEqual(_height(rows),1700.)
+        self.assertEqual(_left_short(rows,deck),10)
+        improved,moved,stats=rebuild_short_upper_layers(
+            rows,deck,ranks,
+            geometry=app.find_geometry_conflicts,
+            support_chain=app._pinned_manual_support_chain_issues,
+            physical=app._pinned_manual_physical_conflicts,
+            min_ratio=.65,
+        )
+        print("LATEST LIVE 36 REPACK",moved,stats,_height(improved),
+              _left_short(improved,deck))
+        self.assertGreaterEqual(moved,12)
+        self.assertLessEqual(_height(improved),1520.1)
+        self.assertGreaterEqual(_left_short(improved,deck),14)
+        self._check_safety(rows,improved,deck,ranks)
+
+    def test_complete_app_run_chooses_second_layerwise_pass(self):
+        # This was the missing coverage. The Streamlit app enters the
+        # dynamic postprocessor with a RAW 2240-mm packing, not the
+        # already-safe 1700-mm packing used in the earlier golden test.
+        # First safe compaction -> 1700, then a second whole upper-group
+        # rebuild -> 1520 must both occur in the same actual invocation.
+        from test_dynamic_layerwise_36 import _plan
+        placements,summary,platforms,logs,units=_plan()
+        rows=placements.to_dict("records")
+        deck=platforms.iloc[0]
+        report=placements.attrs.get("dynamic_layered_report",[])
+        print("LATEST FULL STREAMLIT INPUT END-TO-END",
+              _height(rows),_left_short(rows,deck),report)
+        self.assertEqual(len(placements),36)
+        self.assertEqual(len(platforms),1)
+        self.assertEqual(len(logs),1)
+        self.assertLessEqual(_height(rows),1520.1)
+        self.assertGreaterEqual(_left_short(rows,deck),14)
+        self.assertTrue(any(
+            line.get("Lagenweise neu verteilte kurze Elemente",0)>=12
+            for line in report
+        ))
+        self.assertTrue(app.find_geometry_conflicts(placements,platforms).empty)
+        self.assertTrue(
+            app._pinned_manual_support_chain_issues(placements,platforms).empty
+        )
+        self.assertTrue(app._pinned_manual_physical_conflicts(placements).empty)
+
     def test_full_dynamic_postprocessor_selects_ideal_instead_of_legacy_towers(self):
         rows,deck,ranks=last_user_case()
         start=pd.DataFrame(rows)
