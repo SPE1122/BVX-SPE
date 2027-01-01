@@ -66,6 +66,8 @@ jobs:
           python -m unittest discover -s tests -p 'test_actual_36_upper_row_shift.py' -v
           python -m unittest discover -s tests -p 'test_dynamic_short_roof_lower_real_36.py' -v
           python -m unittest discover -s tests -p 'test_loading_3d_coordinates.py' -v
+          python -m unittest discover -s tests -p 'test_loading_3d_bundle_viewer.py' -v
+          python -m unittest discover -s tests -p 'test_centered_bundle_contact.py' -v
           python -m unittest discover -s tests -p 'test_development_excel_numeric_types.py' -v
           python -m unittest discover -s tests -p 'test_dynamic_mode_signature.py' -v
           python -m unittest discover -s tests -p 'test_dynamic_actual_diagnostic.py' -v

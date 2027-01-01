@@ -1,6 +1,7 @@
 """Display-only bundle geometry; never feed these rows back into planning."""
 
 import math
+import re
 
 import pandas as pd
 
@@ -15,11 +16,19 @@ def _numbers(value, count):
     return values
 
 
-def expand_bundle_display_rows(rows):
+def _bottom_offsets(lengths, widths):
+    if len(lengths) < 2:
+        return 0., 0.
+    return (max(0., max(lengths[:-1])-lengths[-1])/2.,
+            max(0., max(widths[:-1])-widths[-1])/2.)
+
+
+def expand_bundle_display_rows(rows, *, center_bottom=False):
     """Draw real member sizes at the bundle origin, top-to-bottom as in BSD.
 
-    No individual lateral offsets are stored in the plan, so members share the
-    bundle's X/Y origin. Missing/inconsistent metadata keeps the existing envelope
+    With center_bottom enabled, the bottom member of an upright bundle is centered along each axis where
+    it is shorter/narrower than the upper members; other member origins are
+    unchanged. Missing/inconsistent metadata keeps the existing envelope
     rather than inventing dimensions. Only the configured *internal* spacing is
     respected; the inter-bundle spacer is never inserted between members.
     """
@@ -56,6 +65,9 @@ def expand_bundle_display_rows(rows):
             labels = str(row.get("Bauteile_Liste", "")).split("|")
         if len(labels) != count:
             labels = [str(row.get("Einheit_ID", ""))] * count
+        part_ids = str(row.get("Bauteile_Liste", "")).split("|")
+        if len(part_ids) != count or not all(part_ids):
+            part_ids = labels
         cursor = 0.0
         for index in reversed(range(count)):
             member = row.to_dict()
@@ -65,14 +77,19 @@ def expand_bundle_display_rows(rows):
                 "Anzahl_Bauteile": 1,
                 "Ansicht_Label": label,
                 "Ansicht_Liste": label,
-                "Bauteile": label,
-                "Bauteile_Liste": label,
+                "Bauteile": part_ids[index] if center_bottom else label,
+                "Bauteile_Liste": part_ids[index] if center_bottom else label,
                 "Länge_mm": lengths[index],
                 "Breite_mm": heights[index] if rotation == 90 else widths[index],
                 "Höhe_mm": widths[index] if rotation == 90 else heights[index],
             })
             axis = "Y_mm" if rotation == 90 else "Z_mm"
             member[axis] = float(row[axis]) + cursor
+            if center_bottom and rotation == 0 and count > 1 and index == count - 1:
+                # Physical bottom; center in the unchanged upper bundle envelope.
+                dx, dy = _bottom_offsets(lengths, widths)
+                member["X_mm"] = float(row["X_mm"]) + dx
+                member["Y_mm"] = float(row["Y_mm"]) + dy
             drawn.append(member)
             cursor += heights[index] + spacing
     return pd.DataFrame(drawn, columns=rows.columns).reset_index(drop=True)
@@ -89,3 +106,45 @@ def bundle_spacer_pdf_note(value):
     if height <= 0:
         return "Hinweis: Keine Bundeinlage zwischen den Bunden eingestellt."
     return f"Hinweis: Einlage {height:g} mm / Lagenholz zwischen den Bunden einlegen."
+
+
+def compact_bundle_label(unit_id):
+    raw = str(unit_id or "").strip()
+    match = re.fullmatch(r"B0*(\d+)", raw, flags=re.IGNORECASE)
+    return f"B{int(match.group(1))}" if match else raw
+
+
+def member_contact_faces(row):
+    """Actual bottom/top member rectangles of an upright, valid bundle.
+
+    Return (bottom, top, centered) for a bundle; otherwise original envelope.
+    The middle position is deterministic from saved member dimensions.
+    """
+    def rect(r):
+        x, y = float(r["X_mm"]), float(r["Y_mm"])
+        return x, x + float(r["Länge_mm"]), y, y + float(r["Breite_mm"])
+    envelope = rect(row)
+    if str(row.get("Typ", "")) != "Bund":
+        return envelope, envelope, False
+    try:
+        if float(row.get("Drehung", 0) or 0) != 0:
+            return envelope, envelope, False
+        n = int(row.get("Anzahl_Bauteile", 0))
+        lengths = _numbers(row.get("Einzellängen_mm", ""), n)
+        widths = _numbers(row.get("Einzelbreiten_mm", ""), n)
+        heights = _numbers(row.get("Einzelhöhen_mm", ""), n)
+        spacing = float(row.get("Einlage_allgemein_mm", 0) or 0)
+        if n < 2 or None in (lengths, widths, heights) or not math.isfinite(spacing) or spacing < 0:
+            return envelope, envelope, False
+        if any(abs(float(row[key])-size)>.2 for key,size in zip(
+            ("Länge_mm","Breite_mm","Höhe_mm"),
+            (max(lengths),max(widths),sum(heights)+(n-1)*spacing)
+        )):
+            return envelope, envelope, False
+        x,y=float(row["X_mm"]),float(row["Y_mm"])
+        dx,dy=_bottom_offsets(lengths,widths)
+        bottom=(x+dx,x+dx+lengths[-1],y+dy,y+dy+widths[-1])
+        top=(x,x+lengths[0],y,y+widths[0])
+        return bottom, top, dx>.01 or dy>.01
+    except (TypeError, ValueError, KeyError, OverflowError):
+        return envelope, envelope, False

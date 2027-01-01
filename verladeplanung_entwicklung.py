@@ -28,7 +28,8 @@ import json
 import hashlib
 from compaction_runtime import compaction_budget, with_compaction_budget
 from transverse_loading_supports import transverse_support_rows
-from pdf_bundle_display import expand_bundle_display_rows, bundle_spacer_pdf_note
+from pdf_bundle_display import expand_bundle_display_rows, bundle_spacer_pdf_note, member_contact_faces
+from bundle_contact_check import centered_bundle_contact_issues
 from loading_diagnostics import (
     traced_loading_run, make_snapshot, render_diagnostic_download, support_diagnostic_table,
 )
@@ -9103,7 +9104,13 @@ def create_loading_excel(
             weight_each = safe_number(brow.get('Gewicht_kg'), 0.0) / count if count else safe_number(brow.get('Gewicht_kg'), 0.0)
             internal_spacer = safe_number(brow.get('Einlage_allgemein_mm'), 0.0)
             rows_out: List[List[Any]] = []
+            bottom_rect, _, centered_bottom = member_contact_faces(brow)
             for idx in range(count):
+                remark = _format_label_value(brow.get('Bund_Attribute', ''))
+                if centered_bottom and idx == count - 1:
+                    dx = bottom_rect[0] - safe_number(brow.get('X_mm'))
+                    dy = bottom_rect[2] - safe_number(brow.get('Y_mm'))
+                    remark = ' / '.join(filter(None, [remark, f'UNTEN MITTIG · Versatz X {dx:g} / Y {dy:g} mm']))
                 rows_out.append([
                     bund_id,
                     labels[idx] if idx < len(labels) else '',
@@ -9115,7 +9122,7 @@ def create_loading_excel(
                     round(safe_number(heights[idx] if idx < len(heights) else brow.get('Höhe_mm', 0)), 0),
                     round(weight_each, 1),
                     round(internal_spacer, 0) if internal_spacer > 0 and idx < count - 1 else '',
-                    _format_label_value(brow.get('Bund_Attribute', '')),
+                    remark,
                 ])
             return rows_out
 
@@ -9181,6 +9188,8 @@ def create_loading_excel(
                         cell.border = border_dotted
                         cell.alignment = Alignment(horizontal='center' if ci != 11 else 'left', vertical='center', wrap_text=True)
                     ws.cell(ri, 1).font = Font(name='Arial', size=9, bold=True)
+                    if 'UNTEN MITTIG' in str(row_values[10]):
+                        ws.row_dimensions[ri].height = 40
                 for c in range(6, 11):
                     for r in range(start_row, start_row + len(data_rows)):
                         ws.cell(r, c).number_format = '0'
@@ -9921,6 +9930,12 @@ def compute_loading_warnings(placements_df: pd.DataFrame, platforms_df: pd.DataF
     if collision_df is not None and not collision_df.empty:
         warnings.extend(collision_df.to_dict('records'))
 
+    # Existing warning logic remains unchanged. Check the actual centered
+    # bottom member of mixed bundles, not only the bundle envelope.
+    centered_issues = centered_bundle_contact_issues(
+        placements_df, platforms_df, _rect_union_area, include_internal=True
+    )
+    warnings.extend(centered_issues.to_dict('records'))
     return pd.DataFrame(warnings)
 
 
@@ -11457,8 +11472,8 @@ def _pdf_draw_view(c, placements: pd.DataFrame, platform: pd.Series, x: float, y
     # Nur Zeichenkopien auflösen; Einlagen vorher aus den unveränderten Bunden
     # ableiten, damit keine zusätzlichen Zwischenhölzer im Bund entstehen.
     if not bundle_overview_only:
-        rows = expand_bundle_display_rows(rows)
-        ghost_rows = expand_bundle_display_rows(ghost_rows)
+        rows = expand_bundle_display_rows(rows, center_bottom=True)
+        ghost_rows = expand_bundle_display_rows(ghost_rows, center_bottom=True)
 
     c.setStrokeColor(colors.black)
     c.setFillColor(colors.white)
@@ -13311,6 +13326,9 @@ def _pinned_manual_support_chain_issues(
                     'Warnung': 'Tragfähige Auflagekette bis zur Pritsche nicht nachgewiesen',
                     'Details': f'Mindestauflage {ratio_required * 100:.0f}% / tatsächliche Kontaktgeometrie prüfen',
                 })
+    issues.extend(centered_bundle_contact_issues(
+        placements_df, platforms_df, _rect_union_area
+    ).to_dict('records'))
     return pd.DataFrame(issues, columns=['Typ', 'Pritsche', 'Einheit_ID', 'Warnung', 'Details'])
 
 
@@ -17408,7 +17426,11 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
                     'Nullpunkt X=0 am hinteren Pritschenende, '
                     'X positiv nach vorne. Hinten liegt Überhang bei X<0; '
                     'vorne bei X über der Pritschenlänge. '
-                    'Mit der Maus drehen/zoomen und die Bauteile anklicken.'
+                    'Bunde werden mit ihren einzeln beschrifteten Elementen dargestellt. '
+                    'Ein kürzeres oder schmaleres unterstes Element wird im Bund mittig angeordnet. '
+                    'Mit der Maus drehen/zoomen; beim Überfahren erscheinen '
+                    'Bauteilnummer, Bundnummer und Masse. In der Legende können '
+                    'ganze Bunde ein- und ausgeblendet werden.'
                 )
                 cm1, cm2, cm3 = st.columns(3)
                 cm1.metric('Pritschenlänge', f"{dimensions['deck_length_mm']:.0f} mm")
