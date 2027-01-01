@@ -854,6 +854,55 @@ def distribute_short_parts_on_lower_surfaces(
             float(r["Z_mm"])+float(r["Höhe_mm"])
             for r in original_rows
         )
+        # First run a REAL full upper-group layer search. All movable
+        # short pieces are removed and rebuilt from actual bearing planes,
+        # not merely corrected after creating towers. The entire candidate
+        # must pass geometry, physical, support and sequence vetoes.
+        # Existing dynamic stages below remain the safe fallback.
+        from loading_dynamic_layerwise import rebuild_short_upper_layers
+        layered,layer_count,layer_stats=rebuild_short_upper_layers(
+            original_rows,deck,ranks,
+            geometry=geometry,support_chain=support_chain,
+            physical=physical,
+            min_ratio=max(.65,float(min_support_ratio)),
+        )
+        if layer_count:
+            layered_height=max(
+                float(r["Z_mm"])+float(r["Höhe_mm"]) for r in layered
+            )
+            if layered_height<=max_before+.1:
+                output=pd.concat([
+                    output.loc[~mask],pd.DataFrame(layered)
+                ],ignore_index=True,sort=False)
+                shortest=min(float(r["Länge_mm"]) for r in original_rows)
+                short_limit=1.7*shortest
+                report.append({
+                    "Pritsche":pname,
+                    "Höhe vorher mm":round(max_before,1),
+                    "Höhe nachher mm":round(layered_height,1),
+                    "Neu verteilte kurze Elemente":layer_count,
+                    **layer_stats,
+                    "Seitlich umverteilte obere Elemente":0,
+                    "Freie Rechteckflächen genutzt":0,
+                    "Gezielt tiefer platzierte kurze Elemente":0,
+                    "Gemeinsam verschobene obere Reihen-Elemente":0,
+                    "Zusätzliche Flächensuche":bool(extra_area_search),
+                    "Schwerpunkt Y vorher mm":round(
+                        _cog_deviation(original_rows,deck)[1],1
+                    ),
+                    "Schwerpunkt Y nachher mm":round(
+                        _cog_deviation(layered,deck)[1],1
+                    ),
+                    "Max. kurzer Turm vorher":
+                        _max_short_tower_depth(original_rows,short_limit),
+                    "Max. kurzer Turm nachher":
+                        _max_short_tower_depth(layered,short_limit),
+                    "Kurzbauteil-Stapelkontakte vorher":
+                        _short_on_short_links(original_rows,short_limit),
+                    "Kurzbauteil-Stapelkontakte nachher":
+                        _short_on_short_links(layered,short_limit),
+                })
+                continue
         # First jointly rearrange all movable short members. Keep the
         # conservative former single-piece procedure as a tested fallback.
         group_rows, group_moves = _rebuild_upper_layer(
