@@ -2,7 +2,7 @@ name: Verladeplanung – Regression und Sicherheit
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, entwicklung/verladeplanung-ab-4159bb2]
   workflow_dispatch:
 
 jobs:
@@ -44,6 +44,7 @@ jobs:
       - name: Bereits vorhandene Verladetests
         working-directory: candidate
         run: |
+          python -m unittest discover -s tests -p 'test_dynamic_bund_uploaded_36.py' -v
           python -m unittest discover -s tests -p 'test_dynamic_ideal_layerwise_36.py' -v
           python -m unittest discover -s tests -p 'test_dynamic_bundles_36_weights.py' -v
           python -m unittest discover -s tests -p 'test_flexible_loading.py' -v
