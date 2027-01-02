@@ -119,3 +119,22 @@ jobs:
             baseline-educa.json
             candidate-educa.json
           if-no-files-found: ignore
+
+  online-runtime:
+    name: Bund-Verladung mit Streamlit-Laufzeit prüfen
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Abhängigkeiten der Online-Laufzeit
+        run: python -m pip install -r requirements.txt pandas==3.1.2
+      - name: Versionen protokollieren
+        run: python -c "import sys, pandas; print(sys.version, pandas.__version__)"
+      - name: Gemischte Bunde mit 450 und 500 kg je Kubikmeter
+        env:
+          PYTHONPATH: tests
+        run: |
+          python -m unittest -v test_dynamic_bund_uploaded_36.BundDiagnosticsRegression.test_spread_long_mixed_bundles_preserves_all_parts test_dynamic_bund_uploaded_36.BundDiagnosticsRegression.test_spread_long_mixed_bundles_at_500kg_density

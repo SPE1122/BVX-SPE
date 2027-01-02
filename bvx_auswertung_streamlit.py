@@ -17324,7 +17324,11 @@ def main():
     else:
         # Eigene, geklonte Moduldatei. Die bisherige Original-Verladelogik
         # bleibt erhalten und wird hier nicht aufgerufen.
+        import importlib
         import verladeplanung_entwicklung as development
+        if getattr(development, 'BUNDLE_LAYOUT_REVISION', '') != '2027-01-02.2':
+            importlib.invalidate_caches()
+            development = importlib.reload(development)
         st.info('ENTWICKLUNGSVERSION · Die Original-Verladeplanung bleibt unverändert.')
         development.render_loading_module(
             loading_file, transport_excel_file, logo_file, parts_excel_file,
