@@ -11,6 +11,9 @@ import pandas as pd
 from pdf_bundle_display import member_contact_faces
 from loading_shelf_search import _respects_order
 from loading_hybrid_compact import _union_area as union_area
+from loading_diagnostics import trace_event
+
+BUNDLE_SPREAD_REVISION = "2027-01-02.2"
 
 def _rect_contact(a,b):
     return max(0.,min(a[1],b[1])-max(a[0],b[0]))*max(0.,min(a[3],b[3])-max(a[2],b[2]))
@@ -35,7 +38,8 @@ def pack_spread_bundles(physical_units,deck,*,init_platform_state,can_place_stab
                         min_support_ratio=.65,
                         max_unsupported_length_mm=0.,max_unsupported_side_mm=0.,
                         max_unsupported_length_percent=0.,max_unsupported_side_percent=0.,
-                        beam_width=48,height_limit=None,span_limit=None):
+                        beam_width=48,height_limit=None,span_limit=None,
+                        accept_candidate=None, cog_limits=None):
     empty=pd.DataFrame()
     if physical_units.empty or len(physical_units)>26 or not physical_units["Typ"].eq("Bund").any():
         return empty,empty
@@ -52,7 +56,7 @@ def pack_spread_bundles(physical_units,deck,*,init_platform_state,can_place_stab
     top_limit=min(float(deck["Max_Höhe_mm"]),float(height_limit) if height_limit is not None else float("inf"))
     ratio=max(.65,float(min_support_ratio),float(deck.get("Mindest_Stützbreite_%",65.))/100.)
     if not all(math.isfinite(v) for v in (width,length,rear,front,base,spacer,general,ratio,top_limit)):return empty,empty
-    if bool(deck.get("Runge_aktiv",False)):return empty,empty
+    if str(deck.get("Runge_aktiv",False)).strip().lower() in {"true","1","ja","yes","wahr","x"}:return empty,empty
     deck_rect=(rear,rear+length,0.,width)
     center_x=rear+length/2.;center_y=width/2.
     records=[]
@@ -134,7 +138,9 @@ def pack_spread_bundles(physical_units,deck,*,init_platform_state,can_place_stab
                         score=(nh, nz/total_weight + .15*dx+.3*dy+.1*no/total_weight + 75.*short_on_short,
                                dx+dy,no/total_weight,-coverage)
                         candidates.append((score,(next_rows,nh,nz,nx,ny,no,short_on_short)))
-        if not candidates:return empty,empty
+        if not candidates:
+            trace_event("Bundflächen: Suchfront ohne gültige Position", pritsche=str(deck.get("Pritsche","")), einheiten=len(records), verarbeitet=len(beam[0][0]) if beam else 0)
+            return empty,empty
         candidates.sort(key=lambda c:c[0])
         beam=[]; shapes=set()
         for _,c in candidates:
@@ -189,6 +195,14 @@ def pack_spread_bundles(physical_units,deck,*,init_platform_state,can_place_stab
         signature=tuple((round(r[0],1),r[1],r[2]) for r in packed)
         if signature in checked:continue
         checked.add(signature)
+        if cog_limits is not None:
+            dx=abs(sum(r[6]*(r[0]+r[3]/2) for r in packed)/total_weight-center_x)
+            dy=abs(sum(r[6]*(r[1]+r[4]/2) for r in packed)/total_weight-center_y)
+            # Bound selected finalists against the original plan; use a
+            # small allowance for rounded placement weights. The final
+            # authoritative check below still enforces the exact bounds.
+            if dx>cog_limits[0]+.1 or dy>cog_limits[1]+.1:
+                continue
         actual_ok=True
         for j,r in enumerate(packed):
             if (r[0]<left_limit-.01 or r[0]+r[3]>end+.01
@@ -222,5 +236,9 @@ def pack_spread_bundles(physical_units,deck,*,init_platform_state,can_place_stab
             if (len(candidate)==len(records) and _respects_order(candidate,ranks)
                     and geometry(candidate,deck_df).empty and support_chain(candidate,deck_df).empty
                     and physical(candidate).empty):
-                return candidate,recompute_summary(candidate,deck_df)
+                if accept_candidate is None or accept_candidate(candidate):
+                    return candidate,recompute_summary(candidate,deck_df)
+    trace_event("Bundflächen: keine übernehmbare Endanordnung",
+                pritsche=str(deck.get("Pritsche","")), einheiten=len(records),
+                endkandidaten=len(checked))
     return empty,empty
