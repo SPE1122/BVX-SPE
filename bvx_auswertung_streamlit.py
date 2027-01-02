@@ -17326,7 +17326,8 @@ def main():
         # bleibt erhalten und wird hier nicht aufgerufen.
         import importlib
         import verladeplanung_entwicklung as development
-        if getattr(development, 'BUNDLE_LAYOUT_REVISION', '') != '2027-01-02.2':
+        if (getattr(development, 'BUNDLE_LAYOUT_REVISION', '') != '2027-01-02.2'
+                or getattr(development, 'WIDE_LAYOUT_REVISION', '') != '2027-01-02.3'):
             importlib.invalidate_caches()
             development = importlib.reload(development)
         st.info('ENTWICKLUNGSVERSION · Die Original-Verladeplanung bleibt unverändert.')
