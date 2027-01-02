@@ -17,18 +17,25 @@ def _numbers(value, count):
 
 
 def _bottom_offsets(lengths, widths):
-    if len(lengths) < 2:
+    return _member_offsets(lengths, widths, len(lengths)-1)
+
+
+def _member_offsets(lengths, widths, index):
+    """If the bottom is smaller, all members share the envelope's centre."""
+    if len(lengths) < 2 or not (
+        lengths[-1] < max(lengths) - .01 or widths[-1] < max(widths) - .01
+    ):
         return 0., 0.
-    return (max(0., max(lengths[:-1])-lengths[-1])/2.,
-            max(0., max(widths[:-1])-widths[-1])/2.)
+    return ((max(lengths)-lengths[index])/2.,
+            (max(widths)-widths[index])/2.)
 
 
 def expand_bundle_display_rows(rows, *, center_bottom=False):
     """Draw real member sizes at the bundle origin, top-to-bottom as in BSD.
 
-    With center_bottom enabled, the bottom member of an upright bundle is centered along each axis where
-    it is shorter/narrower than the upper members; other member origins are
-    unchanged. Missing/inconsistent metadata keeps the existing envelope
+    With center_bottom enabled, when an upright bundle's bottom member
+    is shorter or narrower, every member shares the envelope centre in X/Y.
+    Other bundles and rotated bundles retain their existing arrangement. Missing/inconsistent metadata keeps the existing envelope
     rather than inventing dimensions. Only the configured *internal* spacing is
     respected; the inter-bundle spacer is never inserted between members.
     """
@@ -85,9 +92,9 @@ def expand_bundle_display_rows(rows, *, center_bottom=False):
             })
             axis = "Y_mm" if rotation == 90 else "Z_mm"
             member[axis] = float(row[axis]) + cursor
-            if center_bottom and rotation == 0 and count > 1 and index == count - 1:
-                # Physical bottom; center in the unchanged upper bundle envelope.
-                dx, dy = _bottom_offsets(lengths, widths)
+            if center_bottom and rotation == 0 and count > 1:
+                # Common X/Y centre for the entire affected bundle.
+                dx, dy = _member_offsets(lengths, widths, index)
                 member["X_mm"] = float(row["X_mm"]) + dx
                 member["Y_mm"] = float(row["Y_mm"]) + dy
             drawn.append(member)
@@ -144,7 +151,8 @@ def member_contact_faces(row):
         x,y=float(row["X_mm"]),float(row["Y_mm"])
         dx,dy=_bottom_offsets(lengths,widths)
         bottom=(x+dx,x+dx+lengths[-1],y+dy,y+dy+widths[-1])
-        top=(x,x+lengths[0],y,y+widths[0])
+        tx,ty=_member_offsets(lengths,widths,0)
+        top=(x+tx,x+tx+lengths[0],y+ty,y+ty+widths[0])
         return bottom, top, dx>.01 or dy>.01
     except (TypeError, ValueError, KeyError, OverflowError):
         return envelope, envelope, False
