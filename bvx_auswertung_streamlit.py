@@ -17194,6 +17194,33 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
         ''')
 
 
+def _load_current_development_module(module_name='verladeplanung_entwicklung'):
+    """Reload changed development code even in an already running Streamlit session.
+
+    The previous hard-coded version target became stale on a later release.
+    Compare the actual source fingerprint instead, including on the first call
+    after upgrading from the old loader. Never mark a failed reload as current.
+    """
+    import importlib
+    from pathlib import Path
+
+    module = importlib.import_module(module_name)
+    source = Path(module.__file__)
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    if getattr(module, '_BVX_LOADED_SOURCE_SHA256', None) != digest:
+        # Remove only this module's derived bytecode, even if a deployment
+        # changes the file within the same timestamp/size cache window.
+        cached = getattr(module, '__cached__', None)
+        if cached:
+            Path(cached).unlink(missing_ok=True)
+        importlib.invalidate_caches()
+        module = importlib.reload(module)
+        if hashlib.sha256(source.read_bytes()).hexdigest() != digest:
+            raise RuntimeError('Verladelogik wurde während des Updates geändert. Bitte neu laden.')
+        module._BVX_LOADED_SOURCE_SHA256 = digest
+    return module
+
+
 def main():
     st.set_page_config(
         page_title='BVX Auswertung / Verladeplanung',
@@ -17324,13 +17351,9 @@ def main():
     else:
         # Eigene, geklonte Moduldatei. Die bisherige Original-Verladelogik
         # bleibt erhalten und wird hier nicht aufgerufen.
-        import importlib
-        import verladeplanung_entwicklung as development
-        if (getattr(development, 'BUNDLE_LAYOUT_REVISION', '') != '2027-01-02.2'
-                or getattr(development, 'WIDE_LAYOUT_REVISION', '') != '2027-01-02.4'):
-            importlib.invalidate_caches()
-            development = importlib.reload(development)
-        st.info('ENTWICKLUNGSVERSION · Die Original-Verladeplanung bleibt unverändert.')
+        development = _load_current_development_module()
+        st.info('ENTWICKLUNGSVERSION · Die Original-Verladeplanung bleibt unverändert. '
+                f'· Geladene Längsverladung: {development.WIDE_LAYOUT_REVISION}')
         development.render_loading_module(
             loading_file, transport_excel_file, logo_file, parts_excel_file,
         )
