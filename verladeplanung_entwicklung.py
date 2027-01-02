@@ -8424,6 +8424,85 @@ def create_variant_a_loading_plan(
             if _test_part_count(n):
                 break
 
+        # Additional bounded search on the largest already accepted block.
+        # It never sacrifices a part, Pritsche, or an existing good low plan.
+        # Short elements can form separate mass-matched units, so the real
+        # long surfaces are available for longitudinally spreading the bundles.
+        if (best_n > 0 and optimize_bundle_weight and allow_beside and allow_stack
+                and best_units['Typ'].astype(str).eq('Bund').any()
+                and not bool(platform_row.get('Runge_aktiv', False))):
+            baseline_quality = _loading_layout_quality(best_loaded, platform_row)
+            baseline_cog = _load_center_of_gravity_values_for_platform(best_loaded, platform_row)
+            base_dx = abs(float(baseline_cog['Schwerpunkt_Abstand_X_mm']))
+            base_dy = abs(float(baseline_cog['Schwerpunkt_Abstand_Y_mm']))
+            deck_length = safe_number(platform_row.get('Länge_mm'))
+            deck_width = safe_number(platform_row.get('Breite_mm'))
+            if (baseline_quality['height_mm'] > max(2000., .75*safe_number(platform_row.get('Max_Höhe_mm')))
+                    or base_dx > max(250., .10*deck_length)
+                    or base_dy > max(100., .10*deck_width)):
+                from loading_dynamic_bundle_spread import pack_spread_bundles
+                deck_frame = pd.DataFrame([platform_row])
+                current_warnings = len(compute_loading_warnings(best_loaded, deck_frame))
+                spread_key = (current_warnings, baseline_quality['height_mm'], base_dx, base_dy,
+                              baseline_quality['overhang_mm'])
+                block = parts_df.iloc[:best_n].copy().reset_index(drop=True)
+                baseline_span = (float(best_loaded['X_mm'].min()),
+                                 float((best_loaded['X_mm'] + best_loaded['Länge_mm']).max()))
+                signatures = set()
+                # Try the full maximum first, then smaller mass-matched
+                # bundles. This is independent of the relaxation percentage.
+                for trial_weight in dict.fromkeys(round(float(max_bundle_weight)*f,2)
+                                                  for f in (1., .9, .85, .8, .6)):
+                    units_trial = _build_units_for_part_block(
+                        block, unit_start, platform_label, trial_weight,
+                        trial_match_dimensions=True,
+                    )
+                    if units_trial.empty or len(units_trial)>26:
+                        continue
+                    signature = tuple(units_trial['Bauteile_Liste'].astype(str))
+                    if signature in signatures:
+                        continue
+                    signatures.add(signature)
+                    if not units_trial['Typ'].eq('Bund').any():
+                        continue
+                    candidate, candidate_summary = pack_spread_bundles(
+                        units_trial.iloc[::-1].reset_index(drop=True), platform_row,
+                        init_platform_state=init_platform_state,
+                        can_place_stable=can_place_stable, commit_place=commit_place,
+                        geometry=find_geometry_conflicts,
+                        support_chain=_pinned_manual_support_chain_issues,
+                        physical=_pinned_manual_physical_conflicts,
+                        recompute_summary=recompute_summary_from_placements,
+                        base_default=base_default, layer_default=layer_default, gap_default=gap_default,
+                        min_support_ratio=compaction_planning_support_ratio,
+                        max_unsupported_length_mm=max_unsupported_length_mm,
+                        max_unsupported_side_mm=max_unsupported_side_mm,
+                        max_unsupported_length_percent=max_unsupported_length_percent,
+                        max_unsupported_side_percent=max_unsupported_side_percent,
+                        height_limit=spread_key[1],
+                        span_limit=baseline_span if avoid_unnecessary_overhang else None,
+                    )
+                    if candidate.empty:
+                        continue
+                    q = _loading_layout_quality(candidate, platform_row)
+                    cg = _load_center_of_gravity_values_for_platform(candidate, platform_row)
+                    dx=abs(float(cg['Schwerpunkt_Abstand_X_mm']))
+                    dy=abs(float(cg['Schwerpunkt_Abstand_Y_mm']))
+                    warnings=len(compute_loading_warnings(candidate, deck_frame))
+                    key=(warnings,q['height_mm'],dx,dy,q['overhang_mm'])
+                    # A flatter plan may not worsen the longitudinal centre
+                    # or introduce warnings; allow at most 10 mm lateral
+                    # rounding/placement difference within the warning limit.
+                    if (warnings<=current_warnings and dx<=base_dx+1.
+                            and dy<=base_dy+10.
+                            and key<spread_key):
+                        best_units=units_trial
+                        best_units['Bundbildung'] += ' / Bundflächen längs verteilt'
+                        best_loaded=candidate
+                        best_summary=candidate_summary
+                        best_bundle_limit=trial_weight
+                        spread_key=key
+
         if best_n > 0:
             if 'Bundbildung' in best_units.columns:
                 best_units['Bundbildung'] = best_units['Bundbildung'].astype(str) + f' / Kandidaten geprüft: {tests_done}, verworfen: {failed_candidates}'

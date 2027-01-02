@@ -43,10 +43,23 @@ def exact_diagnostic_frames():
     return parts,options,platforms,defaults
 
 
-def plan(max_bundle_weight,flex_percent,density=500.):
+def plan(max_bundle_weight,flex_percent,density=500.,long_mix=False):
     parts,options,platforms,standards=exact_diagnostic_frames()
+    if long_mix:
+        # Anonymized dimensional regression: 36 elements, the same order
+        # and numeric dimensions as the raised 2.68m mixed-load case.
+        sizes = ([(4480,1230)]*3 + [(1731,1230),(1801,1230)] +
+                 [(4480,1230)]*2 + [(3611,1230)]*14 +
+                 [(3611,1025)]*3 + [(8000,1200)]*5 + [(3611,1025)]*7)
+        parts["Länge_mm"]=[x for x,_ in sizes]
+        parts["Breite_mm"]=[y for _,y in sizes]
+        parts["Höhe_mm"]=180.
+        parts["Volumen_m3"]=parts["Länge_mm"]*parts["Breite_mm"]*parts["Höhe_mm"]/1e9
+        parts["Gewicht_kg"]=parts["Volumen_m3"]*500.
     if density != 500.:
-        parts["Gewicht_kg"] = (pd.to_numeric(parts["Gewicht_kg"])*density/500.).round(2)
+        parts["Gewicht_kg"] = (pd.to_numeric(parts["Gewicht_kg"])*density/500.)
+        if not long_mix:
+            parts["Gewicht_kg"]=parts["Gewicht_kg"].round(2)
         if "Holzdichte" in parts:
             parts["Holzdichte"]=density
         standards["Holzdichte"]=density
@@ -100,6 +113,28 @@ class BundDiagnosticsRegression(unittest.TestCase):
 
     def test_2500kg_bund_weight_is_not_reason_to_leave_12_parts_out(self):
         self._check_case(2500.)
+
+    def test_spread_long_mixed_bundles_preserves_all_parts(self):
+        rows,summary,decks,trips,units=plan(2500.,0.,450.,long_mix=True)
+        real=rows[rows["Typ"].isin(["Bund","Bauteil"])]
+        self.assertEqual(len(decks),1)
+        self.assertEqual(int(real["Anzahl_Bauteile"].sum()),36)
+        self.assertEqual(len(trips),1)
+        self.assertLessEqual(float((real["Z_mm"]+real["Höhe_mm"]).max()),2180.1)
+        self.assertLessEqual(abs(float(summary.iloc[0]["Schwerpunkt_Abstand_X_mm"])),100.)
+        self.assertLessEqual(abs(float(summary.iloc[0]["Schwerpunkt_Y_mm"])-1250.),50.)
+        small=real[real["Länge_mm"]<2000.].sort_values("X_mm")
+        self.assertEqual(len(small),2)
+        self.assertLessEqual(abs(float(small.iloc[0]["Z_mm"]-small.iloc[1]["Z_mm"])),.1)
+        self.assertLessEqual(float(small.iloc[0]["X_mm"]+small.iloc[0]["Länge_mm"]),float(small.iloc[1]["X_mm"])+.1)
+        self.assertTrue(app.find_geometry_conflicts(rows,decks).empty)
+        self.assertTrue(app._pinned_manual_support_chain_issues(rows,decks).empty)
+        self.assertTrue(app._pinned_manual_physical_conflicts(rows).empty)
+        self.assertTrue(app.compute_loading_warnings(rows,decks).empty)
+        self.assertTrue((units["Gewicht_kg"]<=2500.01).all())
+        order=[v for x in units["Bauteile_Liste"] for v in x.split("|")]
+        self.assertEqual(order,exact_diagnostic_frames()[0]["Bauteilnummer"].astype(str).tolist())
+        self.assertTrue(_respects_order(real,{str(r["Einheit_ID"]):-int(r["Logische_Reihenfolge_im_Block"]) for _,r in units.iterrows()}))
 
     def test_450kg_density_no_towers_even_at_zero_percent(self):
         for flex in (0., 5., 10.):
