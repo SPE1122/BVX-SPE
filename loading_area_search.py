@@ -7,6 +7,8 @@ import pandas as pd
 from loading_diagnostics import trace_event
 from loading_shelf_search import HELPERS, _respects_order
 
+AREA_SEARCH_REVISION = "2027-01-02.6"
+
 
 def _real(rows):
     return rows.loc[~rows.Typ.isin(HELPERS)]
@@ -44,7 +46,7 @@ def _matches_placement_weights(actual, expected, *, rounded=False):
 
 def try_area_layout(rows, deck, *, make_state, can_place, commit, validate,
                     seconds=8., clock=time.monotonic, constructing=False,
-                    exact_rounded_weights=False):
+                    exact_rounded_weights=False, prefer_seeded_pairs=False):
     """Keep platform membership, atomic units and physical order unchanged.
 
     Every candidate is built bottom-up in reverse logical unloading order.
@@ -83,12 +85,37 @@ def try_area_layout(rows, deck, *, make_state, can_place, commit, validate,
     end = back + length
     usable = end + float(deck.get("Überhang_vorne_mm", 0))
     attempts = 0
-    for direction in ("front", "rear", "balanced"):
+    # Extra deterministic two-foundation candidates for unrestricted wide
+    # reallocation. Reserve the two long base elements before placing shorts.
+    # No change to the existing PB/bundle or ordinary area-search candidates.
+    pair_directions = []
+    if (prefer_seeded_pairs and len(units) >= 4
+            and all(float(u["Länge_mm"]) >= .35*length and
+                    float(u["Breite_mm"]) > width/2 and str(u.Typ) == "Bauteil"
+                    for u in units[:2])):
+        span = sum(float(u["Länge_mm"]) for u in units[:2]) + float(make_state()["gap_length"])
+        if span <= usable+.1:
+            pair_directions = ["pair_front", "pair_rear", "pair_front_edge", "pair_rear_edge"]
+    directions = (*pair_directions, "front", "rear", "balanced")
+    for direction in directions:
         state = make_state()
+        pair = direction.startswith("pair_")
+        pair_centers = ()
+        if pair:
+            l0, l1 = (float(u["Länge_mm"]) for u in units[:2])
+            gap = float(state["gap_length"])
+            span = l0+l1+gap
+            start = max(0., min(usable-span, back+length/2-span/2))
+            if direction.endswith("_edge"):
+                start = max(0., min(usable-span, end-span))
+            if direction.startswith("pair_front"):
+                pair_centers = (start+l1+gap+l0/2, start+l1/2)
+            else:
+                pair_centers = (start+l0/2, start+l0+gap+l1/2)
         placed = []
         mass_sum = mx = my = 0.
         complete = True
-        for unit in units:
+        for index, unit in enumerate(units):
             if clock() >= deadline:
                 complete = False
                 break
@@ -107,6 +134,13 @@ def try_area_layout(rows, deck, *, make_state, can_place, commit, validate,
             if len(ys) > 24:
                 ys = sorted(set(ys[:4] + ys[-4:] + sorted(
                     ys, key=lambda y: abs(y+w/2-width/2))[:16]))
+            if pair:
+                lane_x = [round(c-l/2, 1) for c in pair_centers if -.01 <= c-l/2 <= usable-l+.01]
+                xs = sorted(set(xs + lane_x))
+                # Seed the two foundations explicitly at the same level.
+                if index < 2:
+                    xs = [round(pair_centers[index]-l/2, 1)]
+                    ys = [round((width-w)/2, 1)]
             options = []
             for x in xs:
                 if clock() >= deadline:
@@ -126,6 +160,11 @@ def try_area_layout(rows, deck, *, make_state, can_place, commit, validate,
                                         else state["general_spacer_height"])
                     if z+h > original["height"]+.1:
                         continue
+                    if (pair and index >= 2 and not overlaps and l < length*.30
+                            and any(float(u["Länge_mm"]) >= length*.35 for u in units[index+1:])):
+                        # Short floor pieces must not consume the longitudinal
+                        # reserve needed for the remaining long ranks.
+                        continue
                     overhang = max(0., back-x) + max(0., x+l-end)
                     denominator = max(.01, mass_sum+mass)
                     balance = abs((mx+mass*(x+l/2))/denominator-(back+length/2))
@@ -138,7 +177,12 @@ def try_area_layout(rows, deck, *, make_state, can_place, commit, validate,
                     # Align bearing edges; balance is judged on the complete load.
                     alignment = min((min(abs(x-p[0]), abs(x+l-p[0]-p[3]))
                                      for p in overlaps), default=0.)
-                    score = (z, alignment, anchor+side*4, overhang, x, y)
+                    if pair and l >= length*.35:
+                        lane_offset = min(abs(x+l/2-c) for c in pair_centers)
+                        score = (z, lane_offset, abs(y+w/2-width/2), alignment,
+                                 overhang, x, y)
+                    else:
+                        score = (z, alignment, anchor+side*4, overhang, x, y)
                     options.append((score, x, y, z))
             chosen = None
             for _, x, y, z in sorted(options):
@@ -186,10 +230,12 @@ def try_area_layout(rows, deck, *, make_state, can_place, commit, validate,
             dx = back+length/2-cx
             dx = min(max(dx, -float(candidate.X_mm.min())),
                      usable-float((candidate.X_mm+candidate.Länge_mm).max()))
-            shifted = candidate.copy()
-            shifted["X_mm"] += dx
-            if validate(shifted):
-                candidate = shifted
+            for fraction in ((1., .75, .5, .25) if prefer_seeded_pairs else (1.,)):
+                shifted = candidate.copy()
+                shifted["X_mm"] = (shifted["X_mm"] + dx*fraction).round(4)
+                if validate(shifted):
+                    candidate = shifted
+                    break
         quality = _metrics(candidate, deck)
         nonworse = all(quality[k] <= original[k]+1. for k in ("z", "height"))
         # A virtually exact old X centre must not veto a much lower layout.
@@ -204,8 +250,17 @@ def try_area_layout(rows, deck, *, make_state, can_place, commit, validate,
         trace_event("Flächensuche_Kandidat", Richtung=direction,
                     Pritsche=str(deck.get("Pritsche", "")),
                     Qualität=quality, Vergleich_bestanden=nonworse)
-        if (nonworse and score(quality) < score(best_metrics)-1.
-                and validate(candidate)):
+        if prefer_seeded_pairs:
+            # On a new exact block favour a low checked load with a good
+            # resultant centre. A tall but centred tower is not inherently
+            # preferable to two lower stacks within the warning-free band.
+            def pair_key(q):
+                return (q["x"] > max(250., length*.10), q["y"] > max(100., width*.10),
+                        q["height"], q["z"], q["x"], q["y"], q["overhang"])
+            better = best.empty or pair_key(quality) < pair_key(best_metrics)
+        else:
+            better = score(quality) < score(best_metrics)-1.
+        if nonworse and better and validate(candidate):
             best, best_metrics = candidate, quality
     trace_event("Flächensuche", Pritsche=str(deck.get("Pritsche", "")),
                 übernommen=not best.empty and best is not rows,
