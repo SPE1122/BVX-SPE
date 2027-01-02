@@ -13,6 +13,7 @@ import zlib
 
 import pandas as pd
 import verladeplanung_entwicklung as app
+from loading_shelf_search import _respects_order
 
 _DATA = "eNq9mM1u4zYQx19lEaA3wisO9dlbgibbxWZTNtlNLgEE2aZl1TIVUFSySNE36THP0FNvfrGOPulkQ7R0gBpwJHGG/xl+/EZmfj8ShcyzuXh/lyldzxb1/dGPRx/lUnwjV3r392JDLrKtICdZo0VRyma7FYpw9P24xMvm/VdZaMJVtSpK8stcqFW5e1qsBfm1ycpC7540+VoLlR5rrYp5o1Mg57snmYt0uyUnShS6u/t599e6u7muymYrZLpl5IN4KBZrnW5y8uH0ilyoGT8n/ORWUkLJpVgJJeRjNf9NbDT5grmlHiUcvzdC6ZSS9kMDz5t5hALrLnH715sxBijhJzPfD0bvsdutBJs6oDr0buCoDpM6s6kzVGe9G3NUZ5O6b1P3Ud3v3XxHdX9SD2zqAaoP/oGjejCphzb1ENXD3i10VA8n9cimHqF61LtFjurRpB7b1GNUj3u32FE9ntQTm3qC6knvljiqJ5M69SzyaOD47f08V548E8DGKxo4HcFzBtYQS23IooHTkT1XZqmBltqoRQOnI36u2FLDLbWBiwZORwJdyaUGXWpjFw2cjj1c4aWGXmrDFw2cjhy68ksNwNRGMBo4HVHsEWYhpd8HiJLEjwKfsCCZRSFLIBk+4RTOEE1tSKOB05HN+G3hDOLUxjgaOB1hTd4WzjAPNubRwGFAF7w3hQNTAcBWAdDAYQAZ6NvC7b3BbfUADRzGV/jzeuBBsBcOojBCYsCfBSwyb3FTEcBWEdDAYQAbmHsIUxPAVhPQwGFAG3z3EKYqgK0qoIHD0AP6qhB7A7SeWRc6iyAmURTNzDKYkgC2koAGDkMPCJ3UTT0AWz1AA4cBZIic1A3+YMMfDRwGbiF2Uje0g412NHAYMIXESd3AzWxwo4GzgUr2HO7nGycMQ4AkQNFkFnsMzOZhBmpmgxoNnA00MnpYGAMzs8GMBs4GIhkcFmbvd7kNaDRwNv4wZ4eFMVAzG9Ro4Gwgk/mHhTFgMxvYaOBs6MGCw8IYwpmNcDRwNuxNFh4WxqB+RKZDanWni0qOx9QzPD/mIhdzIfEIWlSqP3CeNWtMqHclN4VYCrWuSjxUzos6zcpS1Om9UGW2xG5XWmVa5AWecEW9wH54SJU5PuAxd4N3t/KLagQe4M4/3byrq7Ii3fN1popMavHumJDBhZJjue6Otuqxya1ujBw3q7LArNVrPntjvSszvarUdhrt/rBwuBrzxUFdigIvq6rMhWmV7Zm9mx5UevXE/Tn7lk6n7vZh77h9irOKHfrnUbM17P7EE/46k3l6XynZdTVN6wJHIdu2TzgenPHHVKgao51nffDTQpbt7eND0afeGroOPynRPide2q5LM9dmAaZeuHA5NhZdh8umHVC20cV9fy+XxWIjJpNcV6If2pj+OPSTRi7TrFml2LjNynYnYOK4RST53F5rnbb/99CP897/h25yVvggVGoGO0ypxVpj1xJnD+3tamP6Kp2LIr3utx2urMQssQk3wGJTt/PcTrlxxm3ZrsCtnLZdtwP7HROF3bsA+pc+xP2bIRheFP1lbMJLh5rf/jnLyloQYm7xrWKEJn0WDALtt2u5aNQ7WemHdppz3KlDmrfy2Zb/1xThuxT/1/z2CHXLcmj5r4m+iOKS7lQa6Msy8WqubWJ7ufY25rbsL+I4ZHv0xz/gteD/"
 
@@ -71,6 +72,29 @@ def plan(max_bundle_weight,flex_percent,density=500.):
 
 
 class BundDiagnosticsRegression(unittest.TestCase):
+    def test_order_check_rejects_missing_or_invalid_placement(self):
+        good = dict(Einheit_ID="B001", Pritsche="F01", X_mm=0., Y_mm=0.,
+                    Z_mm=80., Länge_mm=3000., Breite_mm=1200., Höhe_mm=180.)
+        ranks = {"B001": 0, "B002": 1}
+        upper = dict(good, Einheit_ID="B002", Z_mm=260.)
+        self.assertTrue(_respects_order(pd.DataFrame([good, upper]), ranks))
+        self.assertFalse(_respects_order(pd.DataFrame([good, upper]), {"B001": 1, "B002": 0}))
+        for invalid in (
+            dict(upper, Pritsche="NICHT VERLADEN", X_mm=None, Y_mm=None, Z_mm=None),
+            dict(upper, Z_mm=None),
+            dict(upper, Z_mm=float("nan")),
+            dict(upper, Z_mm=pd.NA),
+            dict(upper, X_mm=float("inf")),
+            dict(upper, Höhe_mm=0.),
+            dict(upper, Pritsche="NICHT VERLADEN"),
+            dict(upper, Einheit_ID="UNKNOWN"),
+        ):
+            # Both isolated and mixed placed/unplaced rows must be rejected,
+            # regardless of whether pandas represents missing data as None/NaN.
+            with self.subTest(invalid=invalid):
+                self.assertFalse(_respects_order(pd.DataFrame([invalid], dtype=object), ranks))
+                self.assertFalse(_respects_order(pd.DataFrame([good, invalid]), ranks))
+
     def test_1500kg_bund_weight_is_not_reason_to_leave_12_parts_out(self):
         self._check_case(1500.)
 
@@ -78,7 +102,7 @@ class BundDiagnosticsRegression(unittest.TestCase):
         self._check_case(2500.)
 
     def test_450kg_density_no_towers_even_at_zero_percent(self):
-        for flex in (0., 5.):
+        for flex in (0., 5., 10.):
             with self.subTest(flex=flex):
                 rows, summary, decks, trips, units = plan(2500., flex, 450.)
                 real=rows[rows["Typ"].isin(["Bund","Bauteil"])]
