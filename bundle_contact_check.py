@@ -55,10 +55,11 @@ def centered_bundle_contact_issues(placements, platforms, rect_union_area, *, in
                 continue
             records.append((idx,row,bottom,top,centered))
         for idx,row,bottom,_top,centered in records:
-            if not centered:
-                continue
             z=_number(row.get("Z_mm"))
+            affected=bool(centered)
             if z<=base+1.:
+                if not affected:
+                    continue
                 contacts=[_intersect(bottom,deck_rect)]
             else:
                 contacts=[]
@@ -71,21 +72,32 @@ def centered_bundle_contact_issues(placements, platforms, rect_union_area, *, in
                     gap=z-(_number(lower.get("Z_mm"))+_number(lower.get("Höhe_mm")))
                     if -1.<=gap<3. or (spacer>0 and abs(gap-spacer)<=1.):
                         contacts.append(_intersect(bottom,lower_top))
+                        if _lc:
+                            lx,ly=_number(lower.get("X_mm")),_number(lower.get("Y_mm"))
+                            lower_envelope=(lx,lx+_number(lower.get("Länge_mm")),
+                                            ly,ly+_number(lower.get("Breite_mm")))
+                            if _intersect(bottom,lower_envelope):
+                                affected=True
+            if not affected:
+                continue
             real_area=rect_union_area([c for c in contacts if c is not None])
             external=real_area/max(1.,_area(bottom))
             uid=str(row.get("Einheit_ID",""))
             if external+1e-6<ratio or real_area<=0.:
                 issues.append(dict(Typ="Auflagekette",Pritsche=name,Einheit_ID=uid,
-                    Warnung="Mittig angeordnetes unterstes Bundelement: Auflage unzureichend",
+                    Warnung="Tatsächliche Auflage am mittig gebildeten Bund unzureichend",
                     Details=f"Tatsächliche Auflage {external*100:.1f}% / Mindestauflage {ratio*100:.0f}%"))
-            if include_internal:
+            if include_internal and centered:
                 members=expand_bundle_display_rows(pd.DataFrame([row]), center_bottom=True)
-                upper=members.iloc[1]
-                ux,uy=float(upper["X_mm"]),float(upper["Y_mm"])
-                upper_rect=(ux,ux+float(upper["Länge_mm"]),uy,uy+float(upper["Breite_mm"]))
-                internal=_area(_intersect(bottom,upper_rect))/max(1.,_area(upper_rect))
-                if internal+1e-6<ratio:
-                    issues.append(dict(Typ="Bundauflage intern",Pritsche=name,Einheit_ID=uid,
-                        Warnung="Kontaktfläche im Bund unter Planungsrichtwert – Auflage/Gurte prüfen",
-                        Details=f"Kontakt zur nächsthöheren Lage {internal*100:.1f}% / Richtwert {ratio*100:.0f}%; keine Hebe- oder Gurtfreigabe"))
+                def member_rect(member):
+                    x,y=float(member["X_mm"]),float(member["Y_mm"])
+                    return x,x+float(member["Länge_mm"]),y,y+float(member["Breite_mm"])
+                for i in range(1,len(members)):
+                    lower_rect=member_rect(members.iloc[i-1])
+                    upper_rect=member_rect(members.iloc[i])
+                    internal=_area(_intersect(lower_rect,upper_rect))/max(1.,_area(upper_rect))
+                    if internal+1e-6<ratio:
+                        issues.append(dict(Typ="Bundauflage intern",Pritsche=name,Einheit_ID=uid,
+                            Warnung="Kontaktfläche im Bund unter Planungsrichtwert – Auflage/Gurte prüfen",
+                            Details=f"Lage {i} → {i+1} (unten nach oben): Kontakt {internal*100:.1f}% / Richtwert {ratio*100:.0f}%; keine Hebe- oder Gurtfreigabe"))
     return pd.DataFrame(issues,columns=COLS)
