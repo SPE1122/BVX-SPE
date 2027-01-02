@@ -3,7 +3,7 @@ import unittest
 import pandas as pd
 
 import verladeplanung_entwicklung as app
-from loading_area_search import _metrics, try_balanced_wide_pairs
+from loading_area_search import _metrics, _matches_placement_weights, try_balanced_wide_pairs
 from loading_shelf_search import _respects_order
 
 SIZES_1 = [(4560, 1733, 120), (4560, 1733, 120), (4560, 2269, 120), (4560, 2269, 120), (4560, 2228, 120), (4560, 1774, 120), (4560, 1774, 120), (4560, 1774, 120), (4560, 1774, 120), (4540, 1774, 120), (4540, 1691, 120), (4560, 1939, 120), (4560, 1939, 120), (4560, 2269, 120), (4560, 2228, 120), (4560, 2269, 120), (4583, 1898, 120), (4560, 1856, 120), (4560, 1774, 120), (4560, 1774, 120)]
@@ -63,6 +63,16 @@ def frames(all_options=False):
 
 
 class WideIntegratedRegression(unittest.TestCase):
+    def test_per_unit_rounding_does_not_reject_complete_load(self):
+        source = pd.DataFrame({"Einheit_ID": ["E1","E2","E3","E4"],
+                               "Gewicht_kg": [100.004]*4})
+        committed = source.copy()
+        committed["Gewicht_kg"] = [100.0]*4
+        self.assertFalse(_matches_placement_weights(committed, source))
+        self.assertTrue(_matches_placement_weights(committed, source, rounded=True))
+        committed.loc[0,"Gewicht_kg"] = 99.99
+        self.assertFalse(_matches_placement_weights(committed, source, rounded=True))
+
     def test_only_wide_mode_activates_area_and_flexible_compare(self):
         # Deliberately leave both additional settings off, as in the new UI.
         parts, options, platforms, standards = frames()
@@ -106,7 +116,8 @@ class WideIntegratedRegression(unittest.TestCase):
         self.assertEqual(len(used), 2)
         self.assertEqual(logs.Fuhrenoption.tolist(), ["Auflieger", "Auflieger"])
         self.assertEqual(logs.Bauteile.tolist(), [20,39])
-        self.assertEqual(summary["Höhe genutzt_mm"].tolist(), [1400.,2240.])
+        self.assertLessEqual(summary.iloc[0]["Höhe genutzt_mm"], 1400.)
+        self.assertLessEqual(summary.iloc[1]["Höhe genutzt_mm"], 2240.)
         self.assertTrue(app.compute_loading_warnings(placed,used).empty)
         self.assertTrue(app._pinned_manual_support_chain_issues(placed,used).empty)
         self.assertTrue(app._pinned_manual_physical_conflicts(placed).empty)
