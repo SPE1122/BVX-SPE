@@ -65,7 +65,8 @@ def _json(value):
 def code_identity():
     root = Path(__file__).resolve().parent
     hashes = {}
-    for name in ("bvx_auswertung_streamlit.py", "verlade_varianten_flex.py",
+    for name in ("bvx_auswertung_streamlit.py", "verladeplanung_entwicklung.py",
+                 "loading_dynamic_bundle_spread.py", "verlade_varianten_flex.py",
                  "pdf_bundle_display.py", "loading_diagnostics.py", "transverse_loading_supports.py",
                  "loading_shelf_search.py", "loading_area_search.py"):
         path = root / name
