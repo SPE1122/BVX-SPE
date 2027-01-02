@@ -30,8 +30,21 @@ def _metrics(rows, deck):
     }
 
 
+def _matches_placement_weights(actual, expected, *, rounded=False):
+    if not rounded:
+        return abs(actual.Gewicht_kg.sum()-expected.Gewicht_kg.sum()) <= .01
+    # commit_place explicitly rounds each atomic unit to two decimals.
+    # Match each ID's exported mass, not the sum of differently rounded units.
+    source = {str(u.Einheit_ID): round(float(u.Gewicht_kg), 2)
+              for _, u in expected.iterrows()}
+    return all(str(u.Einheit_ID) in source and
+               abs(float(u.Gewicht_kg)-source[str(u.Einheit_ID)]) <= .000001
+               for _, u in actual.iterrows())
+
+
 def try_area_layout(rows, deck, *, make_state, can_place, commit, validate,
-                    seconds=8., clock=time.monotonic, constructing=False):
+                    seconds=8., clock=time.monotonic, constructing=False,
+                    exact_rounded_weights=False):
     """Keep platform membership, atomic units and physical order unchanged.
 
     Every candidate is built bottom-up in reverse logical unloading order.
@@ -153,7 +166,7 @@ def try_area_layout(rows, deck, *, make_state, can_place, commit, validate,
         candidate = pd.DataFrame(state["placements"])
         actual = _real(candidate)
         if (sorted(actual.Einheit_ID.astype(str)) != sorted(real.Einheit_ID.astype(str))
-                or abs(actual.Gewicht_kg.sum()-real.Gewicht_kg.sum()) > .01
+                or not _matches_placement_weights(actual, real, rounded=exact_rounded_weights)
                 or not _respects_order(actual, physical_ranks)):
             continue
         # Preserve trip identity and all source metadata; commit supplies the
@@ -330,7 +343,7 @@ def try_balanced_wide_pairs(rows, deck, *, make_state, can_place, commit,
         proposal = pd.DataFrame(state["placements"])
         actual = _real(proposal)
         if (sorted(actual.Einheit_ID.astype(str)) != sorted(real.Einheit_ID.astype(str))
-                or abs(actual.Gewicht_kg.sum()-real.Gewicht_kg.sum()) > .01
+                or not _matches_placement_weights(actual, real, rounded=True)
                 or not _respects_order(actual,physical_ranks)):
             continue
         for col in ("Fuhre_Nr", "Fuhrenoption", "Pritschenname"):
