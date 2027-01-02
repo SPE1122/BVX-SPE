@@ -1,0 +1,83 @@
+"""Anonymized two-deck regression: wide single tower versus flat pairs."""
+import unittest
+import pandas as pd
+
+import verladeplanung_entwicklung as app
+from loading_area_search import _metrics, try_balanced_wide_pairs
+from loading_shelf_search import _respects_order
+
+SIZES_1 = [(4560, 1733, 120), (4560, 1733, 120), (4560, 2269, 120), (4560, 2269, 120), (4560, 2228, 120), (4560, 1774, 120), (4560, 1774, 120), (4560, 1774, 120), (4560, 1774, 120), (4540, 1774, 120), (4540, 1691, 120), (4560, 1939, 120), (4560, 1939, 120), (4560, 2269, 120), (4560, 2228, 120), (4560, 2269, 120), (4583, 1898, 120), (4560, 1856, 120), (4560, 1774, 120), (4560, 1774, 120)]
+SIZES_2 = [(1360, 1196, 120), (1360, 1073, 120), (1600, 1238, 120), (4020, 1691, 120), (4560, 1815, 120), (4020, 1444, 120), (4560, 1444, 120), (4020, 1568, 120), (4560, 1691, 120), (4560, 1568, 120), (4020, 1568, 120), (4020, 1650, 120), (4560, 1733, 120), (4020, 1485, 120), (4560, 1485, 120), (4020, 1980, 120), (4560, 1485, 120), (4560, 1526, 120), (2960, 990, 120), (4020, 1774, 120), (4560, 1526, 120), (4560, 1485, 120), (4020, 1650, 120), (2125, 1196, 120), (1360, 1238, 120), (1360, 1361, 120), (4560, 1733, 120), (4560, 1485, 120), (4020, 1485, 120), (4020, 1526, 120), (4560, 1650, 120), (4560, 1609, 120), (4020, 1609, 120), (4020, 2021, 120), (4020, 1238, 120), (4020, 2021, 120), (4560, 2021, 120), (4560, 1238, 120), (4560, 2021, 120)]
+
+
+def frames():
+    parts = []
+    for pb, sizes in enumerate((SIZES_1, SIZES_2), 1):
+        for l, w, h in sizes:
+            i = len(parts)+1
+            volume = l*w*h/1e9
+            parts.append({"Index": i, "Stück": 1, "Bauteilnummer": f"E{i}",
+                          "Name": "Testelement", "PartId": "", "Pak/Unit": f"E{i}",
+                          "Profil": "", "Oberfläche": "", "Qualität": "",
+                          "User_Attribut_2": "", "Länge_mm": float(l),
+                          "Breite_mm": float(w), "Höhe_mm": float(h),
+                          "Volumen_m3": round(volume, 5), "Gewicht_kg": round(volume*450, 3),
+                          "GES": "Test", "Nr.PL": i, "PB": f"Gruppe{pb}",
+                          "Fläche_m2": round(l*w/1e6,3)})
+    options = pd.DataFrame([{"Freigegeben": True, "Priorität": 3, "Fuhrenoption": "Auflieger",
+                             "Wiederholen_bis_alles_verladen": True, "Strategie": "Variante A",
+                             "Beschreibung": "", "Bemerkung": ""}])
+    platforms = pd.DataFrame([{"Fuhrenoption": "Auflieger", "Pritschen_Reihenfolge": 1,
+        "Pritschenname": "Auflieger", "Freigabe": True, "Länge_mm": 7600.,
+        "Breite_mm": 2500., "Max_Höhe_mm": 2800., "Max_Gewicht_kg": 20000.,
+        "Eigengewicht_Pritsche_kg": 1000., "Überhang_vorne_mm": 500.,
+        "Überhang_hinten_mm": 3500., "Kantholz_erste_Lage_mm": 80.,
+        "Einlage_zwischen_Lagen_mm": 40., "Drehen_90_erlaubt": False,
+        "Bemerkung": "", "Einlage_allgemein_mm": 0., "Runge_aktiv": False,
+        "Rungendicke_mm": 120., "Rungenhoehe_mm": 2500., "Pritsche": "Auflieger",
+        "Breite_Bund_auf_schmal_verhindern": True, "Mindest_Stützbreite_%": 35.,
+        "Max_freier_Überhang_Länge_%": 0., "Max_freier_Überhang_seitlich_%": 0.,
+        "Auflager_bei_Verladeplanung_beruecksichtigen": True,
+        "Auflager_Strenge": "Nur notwendige Auflager"}])
+    standards = {"Holzdichte": 450., "Max_Bundgewicht": 2500.,
+                 "Standard_Kantholz_erste_Lage": 80., "Standard_Einlage_zwischen_Lagen": 40.,
+                 "Standard_Einlage_allgemein": 0., "Längenversatz_je_Lage": 100.,
+                 "Abstand_zwischen_Einheiten": 0.}
+    return pd.DataFrame(parts), options, platforms, standards
+
+
+class WideIntegratedRegression(unittest.TestCase):
+    def test_only_wide_mode_activates_area_and_flexible_compare(self):
+        # Deliberately leave both additional settings off, as in the new UI.
+        parts, options, platforms, standards = frames()
+        placed, summary, used, logs, units = app.create_variant_a_loading_plan(
+            parts, options, platforms, standards, allow_beside=True, allow_stack=True,
+            allow_rotation=False, use_bundles=False, same_height=True,
+            same_attrs=["Höhe_mm"], max_bundle_weight=2500., fuhre_split_attr="PB",
+            min_support_width_ratio=.35, prefer_stable_option=True,
+            prefer_length_before_stack=True, wide_integrated_compare=True,
+            flexible_width_compare=False, enable_area_search=False)
+        self.assertEqual(len(used), 2)
+        real = placed.loc[placed.Typ.eq("Bauteil")]
+        self.assertEqual(real.Anzahl_Bauteile.sum(), 59)
+        self.assertEqual(real.Einheit_ID.nunique(), 59)
+        self.assertNotIn("NICHT VERLADEN", real.Pritsche.tolist())
+        for i, (_, deck) in enumerate(used.iterrows()):
+            r = real.loc[real.Pritsche.eq(deck.Pritsche)]
+            with self.subTest(deck=deck.Pritsche):
+                m = _metrics(r, deck)
+                self.assertEqual(len(r), (20,39)[i])
+                self.assertLessEqual(m["height"], (1400.,2240.)[i]+.1)
+                self.assertGreaterEqual((r.Z_mm<=80.1).sum(), 2)
+                self.assertLessEqual(m["x"], 152.)
+                self.assertLessEqual(m["y"], 1.)
+                ids = r.sort_values("Logische_Reihenfolge_im_Block",ascending=False).Einheit_ID
+                self.assertTrue(_respects_order(r,{str(v):j for j,v in enumerate(ids)}))
+        self.assertTrue(app.find_geometry_conflicts(placed,used).empty)
+        self.assertTrue(app._pinned_manual_support_chain_issues(placed,used).empty)
+        self.assertTrue(app._pinned_manual_physical_conflicts(placed).empty)
+        self.assertTrue(app.compute_loading_warnings(placed,used).empty)
+
+
+if __name__ == "__main__":
+    unittest.main()
