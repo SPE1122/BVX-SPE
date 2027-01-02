@@ -216,3 +216,122 @@ def pack_area_units(units, deck, **kwargs):
             or seed.Logische_Reihenfolge_im_Block.duplicated().any()):
         return pd.DataFrame()
     return try_area_layout(seed, deck, constructing=True, **kwargs)
+
+
+def try_balanced_wide_pairs(rows, deck, *, make_state, can_place, commit,
+                            validate, avoid_extra_overhang=False):
+    """For a tall, single wide stack, compare two ordered longitudinal stacks.
+
+    The load stays on the same deck. All pieces keep their unloading rank;
+    contiguous rank blocks form each stack. Find the mass-centred translation
+    before any placement, not by shifting individual layers afterwards.
+    """
+    real = _real(rows).copy()
+    rank = "Logische_Reihenfolge_im_Block"
+    if len(real) < 4 or rank not in real or not real.Typ.eq("Bauteil").all():
+        return rows
+    ranks = pd.to_numeric(real[rank], errors="coerce")
+    if ranks.isna().any() or ranks.duplicated().any() or real.Einheit_ID.duplicated().any():
+        return rows
+    if ("Manuelle_Zone" in real and real.Manuelle_Zone.fillna("").astype(str).str.strip().ne("").any()
+            or "Manuelle_Reihenfolge" in real and
+            pd.to_numeric(real.Manuelle_Reihenfolge, errors="coerce").fillna(0).ne(0).any()):
+        return rows
+    state = make_state()
+    base = state["base_wood_height"]
+    width, length = state["Breite_mm"], state["Länge_mm"]
+    back = state["Überhang_hinten_mm"]
+    end = back + length
+    usable = state["Eff_Länge_mm"]
+    if (state["Runge_aktiv"] or not state["area_allow_stack"]
+            or (real.Z_mm <= base+.1).sum() != 1
+            or not real.Breite_mm.gt(width/2).all()
+            or not real.Drehung.eq(0).all()):
+        return rows
+    original = _metrics(rows, deck)
+    real[rank] = ranks
+    units = [r for _, r in real.sort_values(rank, ascending=False).iterrows()]
+    physical_ranks = {str(r.Einheit_ID): i for i, r in enumerate(units)}
+    mass = sum(float(u.Gewicht_kg) for u in units)
+    if mass <= 0:
+        return rows
+    gap = max(0., state["gap_length"])
+    spacer = state["general_spacer_height"]
+    ratio = max(.65, state["min_support_width_ratio"])
+    # Both stack footprints have a common centre; the heavier stack may be
+    # towards the front, where the permitted overhang is shorter.
+    candidates = []
+    for split in range(1, len(units)):
+        for rear, front in ((units[:split], units[split:]), (units[split:], units[:split])):
+            lr = max(float(u.Länge_mm) for u in rear)
+            lf = max(float(u.Länge_mm) for u in front)
+            span = lr + gap + lf
+            if span > usable:
+                continue
+            mr = sum(float(u.Gewicht_kg) for u in rear)
+            mf = mass-mr
+            cx = (mr*lr/2 + mf*(lr+gap+lf/2))/mass
+            start = round(max(0., min(usable-span, back+length/2-cx)), 1)
+            height = base + max(sum(float(u.Höhe_mm) for u in stack)
+                                + spacer*(len(stack)-1) for stack in (rear, front))
+            delta = abs(start+cx-back-length/2)
+            if height > original["height"]-50 or delta > max(original["x"]+1., length*.02):
+                continue
+            candidates.append((height, delta, start, rear, front, lr, lf))
+    best, best_score = rows, (original["height"], original["x"], original["z"])
+    for _, _, start, rear, front, lr, lf in sorted(candidates, key=lambda c: c[:3]):
+        state = make_state()
+        geometry = {}
+        valid = True
+        for stack, center in ((rear, start+lr/2), (front, start+lr+gap+lf/2)):
+            z, lower = base, None
+            for u in stack:
+                l, w, h, m = (float(u[k]) for k in ("Länge_mm", "Breite_mm", "Höhe_mm", "Gewicht_kg"))
+                x, y = round(center-l/2, 1), round((width-w)/2, 1)
+                # Independently require substantial direct bearing, even when
+                # generated timbers or a lower user minimum would be allowed.
+                bearing = (min(x+l,end)-max(x,back))/l if lower is None else (
+                    max(0., min(l,lower[0]))*max(0., min(w,lower[1]))/(l*w))
+                if bearing + 1e-6 < ratio:
+                    valid = False
+                    break
+                geometry[str(u.Einheit_ID)] = (x,y,z,l,w,h,m)
+                z += h+spacer
+                lower = l,w
+            if not valid:
+                break
+        if not valid:
+            continue
+        # Commit across both stacks in the original physical order.
+        for u in units:
+            x,y,z,l,w,h,m = geometry[str(u.Einheit_ID)]
+            if not can_place(state,u,x,y,z,l,w,h,m):
+                valid = False
+                break
+            commit(state,u,x,y,z,l,w,h,0,"Zwei Längsstapel / breite Elemente gewichtsoptimiert")
+        if not valid:
+            continue
+        proposal = pd.DataFrame(state["placements"])
+        actual = _real(proposal)
+        if (sorted(actual.Einheit_ID.astype(str)) != sorted(real.Einheit_ID.astype(str))
+                or abs(actual.Gewicht_kg.sum()-real.Gewicht_kg.sum()) > .01
+                or not _respects_order(actual,physical_ranks)):
+            continue
+        for col in ("Fuhre_Nr", "Fuhrenoption", "Pritschenname"):
+            if col in rows:
+                proposal[col] = rows.iloc[0][col]
+        quality = _metrics(proposal,deck)
+        if (quality["x"] > max(original["x"]+1.,length*.02)
+                or quality["y"] > original["y"]+1.
+                or quality["z"] >= original["z"]
+                or (avoid_extra_overhang and quality["overhang"] > original["overhang"]+1.)):
+            continue
+        score = (quality["height"],quality["x"],quality["z"])
+        if score < best_score and validate(proposal):
+            best,best_score = proposal,score
+            # Candidates are ordered by height and computed centre deviation.
+            break
+    if best is not rows:
+        trace_event("Breite_Längsstapel", Pritsche=str(deck.Pritsche),
+                    vorher=original,nachher=_metrics(best,deck))
+    return best
