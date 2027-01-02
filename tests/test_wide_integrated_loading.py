@@ -137,6 +137,13 @@ class WideIntegratedRegression(unittest.TestCase):
 
     def test_no_split_wide_standard_path_also_uses_two_long_foundations(self):
         parts, options, platforms, standards = frames()
+        # Match the importer's rounded m² -> m³ -> kg calculation (instead
+        # of the raw dimensional volume above) and its repeated montage rank.
+        # Tiny mass differences can otherwise mask centre/resultant boundary
+        # cases in the diagnosed input, especially under pandas 3.
+        parts["Volumen_m3"] = (parts["Fläche_m2"] * parts["Höhe_mm"] / 1000).round(5)
+        parts["Gewicht_kg"] = (parts["Volumen_m3"] * 450).round(3)
+        parts.loc[:16, "Nr.PL"] += 1
         placed, summary, used, logs, units = app.create_variant_a_loading_plan(
             parts, options, platforms, standards, allow_beside=True, allow_stack=True,
             allow_rotation=False, use_bundles=False, same_height=True,
