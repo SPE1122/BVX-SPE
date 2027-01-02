@@ -44,6 +44,7 @@ jobs:
       - name: Bereits vorhandene Verladetests
         working-directory: candidate
         run: |
+          python -m unittest discover -s tests -p 'test_wide_integrated_loading.py' -v
           python -m unittest discover -s tests -p 'test_dynamic_bund_uploaded_36.py' -v
           python -m unittest discover -s tests -p 'test_dynamic_ideal_layerwise_36.py' -v
           python -m unittest discover -s tests -p 'test_dynamic_bundles_36_weights.py' -v
@@ -137,4 +138,5 @@ jobs:
         env:
           PYTHONPATH: tests
         run: |
+          python -m unittest -v test_wide_integrated_loading
           python -m unittest -v test_dynamic_bund_uploaded_36.BundDiagnosticsRegression.test_spread_long_mixed_bundles_preserves_all_parts test_dynamic_bund_uploaded_36.BundDiagnosticsRegression.test_spread_long_mixed_bundles_at_500kg_density
