@@ -239,6 +239,77 @@ class WideIntegratedRegression(unittest.TestCase):
         self.assertTrue(app._pinned_manual_support_chain_issues(placed,used).empty)
         self.assertTrue(app._pinned_manual_physical_conflicts(placed).empty)
 
+    def test_exposed_mixed_bundle_shorts_spread_without_moving_foundations(self):
+        from loading_wide_short_bundles import spread_short_bundle_tops
+        from loading_load_resultant import resultant_issues
+        from pdf_bundle_display import member_contact_faces
+        from loading_wide_short_bundles import _coverage, _rect
+        parts, _, platforms, _ = frames()
+        # Anonymized exact second-deck block with three upper short members.
+        parts = parts.iloc[27:].reset_index(drop=True)
+        parts["Volumen_m3"] = (parts["Fläche_m2"]*parts["Höhe_mm"]/1000).round(5)
+        parts["Gewicht_kg"] = (parts["Volumen_m3"]*450).round(3)
+        deck = platforms.iloc[0].copy()
+        deck["Pritsche"], deck["Fuhre_Nr"] = "F02 Auflieger", 2
+        decks = pd.DataFrame([deck])
+        def build(rows,bund):
+            return app.build_loading_units(rows,2500.,bund,40.,0.,False,False,False,False)
+        blocks = [3,4,4,5,5,3,4,4]
+        locations = [(7040.,404.5,1760.), (7040.,383.5,1240.),
+                     (7040.,260.,720.), (7040.,363.,80.),
+                     (2380.,383.5,1520.), (2380.,425.,1120.),
+                     (2380.,239.5,600.), (2380.,239.5,80.)]
+        records, positions, cursor = [], [], 0
+        for i,(n,xyz) in enumerate(zip(blocks,locations),1):
+            u=build(parts.iloc[cursor:cursor+n],True).iloc[0].to_dict()
+            cursor+=n
+            u.update(Einheit_ID=f"B{i:04d}",Pritschenblock=deck.Pritsche,
+                     Logische_Reihenfolge_im_Block=i,Bundbildung="Regression")
+            records.append(u)
+            positions.append(dict(u,Pritsche=deck.Pritsche,Pritschenname=deck.Pritschenname,
+                    Fuhre_Nr=2,Fuhrenoption=deck.Fuhrenoption,X_mm=xyz[0],Y_mm=xyz[1],
+                    Z_mm=xyz[2],Drehung=0,Ebene="Regression",Gewicht_kg=round(u["Gewicht_kg"],2)))
+        placed=pd.DataFrame(positions)
+        units=pd.DataFrame(records)
+        self.assertTrue(app.compute_loading_warnings(placed,decks).empty)
+        def state(deck,rows):
+            out=app.init_platform_state(deck,80.,40.,100.)
+            out.update(placements=rows.to_dict("records"),total_weight=float(rows.Gewicht_kg.sum()))
+            return out
+        def validate(candidate,old,deck):
+            self.assertEqual(int(candidate.Anzahl_Bauteile.sum()),32)
+            return (app.find_geometry_conflicts(candidate,decks).empty
+                    and app._pinned_manual_support_chain_issues(candidate,decks).empty
+                    and app._pinned_manual_physical_conflicts(candidate).empty
+                    and app.compute_loading_warnings(candidate,decks).empty
+                    and not resultant_issues(candidate,deck))
+        new,new_units,report=spread_short_bundle_tops(placed,units,decks,parts,
+                build_units=build,make_state=state,can_place=app.can_place_stable,
+                commit=app.commit_place,validate=validate,metrics=_metrics)
+        self.assertEqual(len(report),1)
+        self.assertEqual(report[0]["Kurzteile"],3)
+        self.assertEqual(report[0]["Kurzteil_Lagen"],2)
+        self.assertEqual(len(new.loc[new.Typ.eq("Bauteil")]),3)
+        self.assertEqual(new.Anzahl_Bauteile.sum(),32)
+        self.assertEqual(new_units.Anzahl_Bauteile.sum(),32)
+        self.assertEqual([p for val in new_units.Bauteile_Liste for p in val.split("|")],
+                         parts.Bauteilnummer.tolist())
+        self.assertEqual(new.Einheit_ID.nunique(),len(new))
+        self.assertTrue(validate(new,placed,deck))
+        self.assertLessEqual((new.Z_mm+new.Höhe_mm).max(),2120.)
+        for _,r in placed.loc[~placed.Einheit_ID.eq("B0005")].iterrows():
+            copy=new.loc[new.Einheit_ID.eq(r.Einheit_ID)].iloc[0]
+            self.assertEqual(tuple(copy[["X_mm","Y_mm","Z_mm","Höhe_mm"]]),
+                             tuple(r[["X_mm","Y_mm","Z_mm","Höhe_mm"]]))
+        short=new.loc[new.Typ.eq("Bauteil")]
+        level=short.groupby("Z_mm").size()
+        self.assertEqual(int(level.max()),2)
+        for _,r in short.iterrows():
+            supports=[member_contact_faces(l)[1] for _,l in new.iterrows()
+                  if abs(float(r.Z_mm-l.Z_mm-l.Höhe_mm) -
+                         (40. if l.Typ=="Bund" else 0.))<.1]
+            self.assertGreaterEqual(_coverage(_rect(r),supports),.99999)
+
     def test_wide_mode_preserves_real_bundles_even_at_ten_percent(self):
         parts, options, platforms, standards = frames(all_options=True)
         placed, summary, used, logs, units = app.create_variant_a_loading_plan(
