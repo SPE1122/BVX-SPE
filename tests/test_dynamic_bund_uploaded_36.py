@@ -136,6 +136,34 @@ class BundDiagnosticsRegression(unittest.TestCase):
         self.assertEqual(order,exact_diagnostic_frames()[0]["Bauteilnummer"].astype(str).tolist())
         self.assertTrue(_respects_order(real,{str(r["Einheit_ID"]):-int(r["Logische_Reihenfolge_im_Block"]) for _,r in units.iterrows()}))
 
+    def test_spread_long_mixed_bundles_at_500kg_density(self):
+        # Same geometry as the later online report, but 500 rather than
+        # 450 kg/m³. The raised 2.68 m result must not be retained.
+        rows,summary,decks,trips,units=plan(2500.,0.,500.,long_mix=True)
+        real=rows[rows["Typ"].isin(["Bund","Bauteil"])]
+        self.assertEqual(len(decks),1)
+        self.assertEqual(len(trips),1)
+        self.assertEqual(int(real["Anzahl_Bauteile"].sum()),36)
+        self.assertLessEqual(float((real["Z_mm"]+real["Höhe_mm"]).max()),2320.1)
+        self.assertLessEqual(abs(float(summary.iloc[0]["Schwerpunkt_Abstand_X_mm"])),100.)
+        self.assertLessEqual(abs(float(summary.iloc[0]["Schwerpunkt_Y_mm"])-1250.),50.)
+        self.assertTrue(units["Bundbildung"].str.contains("Bundflächen längs verteilt",regex=False).all())
+        self.assertTrue((units["Gewicht_kg"]<=2500.01).all())
+        small=real[real["Länge_mm"]<2000.].sort_values("X_mm")
+        self.assertEqual(len(small),2)
+        self.assertLessEqual(abs(float(small.iloc[0]["Z_mm"]-small.iloc[1]["Z_mm"])),.1)
+        self.assertLessEqual(float(small.iloc[0]["X_mm"]+small.iloc[0]["Länge_mm"]),float(small.iloc[1]["X_mm"])+.1)
+        self.assertTrue(app.find_geometry_conflicts(rows,decks).empty)
+        self.assertTrue(app._pinned_manual_support_chain_issues(rows,decks).empty)
+        self.assertTrue(app._pinned_manual_physical_conflicts(rows).empty)
+        self.assertTrue(app.compute_loading_warnings(rows,decks).empty)
+        self.assertTrue(_respects_order(real,{str(r["Einheit_ID"]):-int(r["Logische_Reihenfolge_im_Block"]) for _,r in units.iterrows()}))
+        order=[v for x in units["Bauteile_Liste"] for v in x.split("|")]
+        self.assertEqual(order,exact_diagnostic_frames()[0]["Bauteilnummer"].astype(str).tolist())
+        diag=rows.attrs.get("loading_diagnostics",{}).get("counts",{})
+        self.assertGreater(diag.get("Bundflächen: Zusatzsuche aktiv",0),0)
+        self.assertGreater(diag.get("Bundflächen: sicherere Anordnung übernommen",0),0)
+
     def test_450kg_density_no_towers_even_at_zero_percent(self):
         for flex in (0., 5., 10.):
             with self.subTest(flex=flex):
