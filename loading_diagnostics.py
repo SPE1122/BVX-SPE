@@ -68,7 +68,8 @@ def code_identity():
     for name in ("bvx_auswertung_streamlit.py", "verladeplanung_entwicklung.py",
                  "loading_dynamic_bundle_spread.py", "verlade_varianten_flex.py",
                  "pdf_bundle_display.py", "loading_diagnostics.py", "transverse_loading_supports.py",
-                 "loading_shelf_search.py", "loading_area_search.py"):
+                 "loading_shelf_search.py", "loading_area_search.py",
+                 "loading_wide_short_bundles.py"):
         path = root / name
         if path.is_file():
             hashes[name] = hashlib.sha256(path.read_bytes()).hexdigest()
