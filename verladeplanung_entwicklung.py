@@ -6288,6 +6288,7 @@ def improve_loading_area_distribution(placements, platforms, gap_mm=0., allow_st
         candidate = (try_area_layout(
             source, deck, make_state=make_state, can_place=can_place_stable,
             commit=commit_place, validate=validate, seconds=budget,
+            exact_rounded_weights=wide_integrated_compare,
         ) if budget > 0 else source)
         if wide_integrated_compare and allow_stack:
             candidate = try_balanced_wide_pairs(
@@ -8002,8 +8003,9 @@ def create_variant_a_loading_plan(
             }
             return True, independent, independent_summary
 
+        area_fallback = pd.DataFrame()
         if enable_area_search and allow_beside:
-            from loading_area_search import pack_area_units
+            from loading_area_search import pack_area_units, _metrics as area_metrics
 
             def area_state():
                 state = init_platform_state(platform_row, base_default, layer_default, gap_default)
@@ -8027,10 +8029,21 @@ def create_variant_a_loading_plan(
             area = pack_area_units(
                 block_units_top, platform_row, make_state=area_state,
                 can_place=can_place_stable, commit=commit_place, validate=area_valid,
-                seconds=2.,
+                # The wide mode must not split a complete PB merely because
+                # a 39-member single-deck capacity search hits the old 2 s
+                # wall-clock limit. Scale only this mode's single-piece budget.
+                seconds=min(8., max(2., .20*len(block_units_top))) if (
+                    wide_integrated_compare and not use_bundles and len(block_units_top)>=30) else 2.,
+                exact_rounded_weights=wide_integrated_compare,
             )
             if not area.empty:
-                return True, area, recompute_summary_from_placements(area, platform_df)
+                if (wide_integrated_compare and area_metrics(area, platform_row)['x']
+                        > float(platform_row['Länge_mm'])*.02):
+                    # Keep a complete checked area layout as capacity fallback;
+                    # first compare a possibly better-centred ordered solution.
+                    area_fallback = area
+                else:
+                    return True, area, recompute_summary_from_placements(area, platform_df)
         placements_try, _summary_try = create_loading_plan(
             physical_order,
             platform_df,
@@ -8051,6 +8064,8 @@ def create_variant_a_loading_plan(
             prefer_support_quality=prefer_support_quality,
         )
         if placements_try is None or placements_try.empty:
+            if not area_fallback.empty:
+                return True, area_fallback, recompute_summary_from_placements(area_fallback, platform_df)
             return False, pd.DataFrame(), pd.DataFrame()
         loaded = placements_try[placements_try['Pritsche'] != 'NICHT VERLADEN'].copy()
         wanted_ids = block_units_top['Einheit_ID'].astype(str).tolist()
@@ -8330,6 +8345,8 @@ def create_variant_a_loading_plan(
             real_load = loaded.loc[loaded['Typ'].apply(_is_real_load_type_value)]
             if not _respects_order(real_load, physical_ranks):
                 loaded_ids = []
+        if set(wanted_ids) != set(loaded_ids) and not area_fallback.empty:
+            return True, area_fallback, recompute_summary_from_placements(area_fallback, platform_df)
         if (set(wanted_ids) != set(loaded_ids) and wide_integrated_compare
                 and use_bundles and allow_beside and allow_stack
                 and block_units_top['Typ'].eq('Bund').any()):
@@ -8359,6 +8376,8 @@ def create_variant_a_loading_plan(
         # Auch bei erfolgreicher Bauteilbelegung duerfen Unterbau und Ladung
         # nicht ineinander stehen. Diese Pruefung fehlte am Blockabschluss.
         if not _loading_platform_geometry_safe(loaded, platform_row):
+            if not area_fallback.empty:
+                return True, area_fallback, recompute_summary_from_placements(area_fallback, platform_df)
             return False, pd.DataFrame(), pd.DataFrame()
         # Die vollständige Auflagergeometrie für Nachbearbeitung und
         # Sicherheitsprüfung erhalten; nur echte Ladungen wurden oben verglichen.
