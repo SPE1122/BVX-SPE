@@ -130,6 +130,39 @@ class WideIntegratedRegression(unittest.TestCase):
         for _, deck in used.iterrows():
             self.assertFalse(resultant_issues(real.loc[real.Pritsche.eq(deck.Pritsche)], deck))
 
+    def test_running_streamlit_loads_changed_development_source(self):
+        import importlib
+        import os
+        import sys
+        import tempfile
+        from pathlib import Path
+        from bvx_auswertung_streamlit import _load_current_development_module
+
+        with tempfile.TemporaryDirectory() as directory:
+            name = "_bvx_test_runtime_revision"
+            source = Path(directory) / (name + ".py")
+            source.write_text('WIDE_LAYOUT_REVISION = "2027-01-02.4"\n', encoding="utf-8")
+            sys.path.insert(0, directory)
+            try:
+                previous = importlib.import_module(name)
+                self.assertEqual(previous.WIDE_LAYOUT_REVISION, "2027-01-02.4")
+                # Exercise the actual bug: same interpreter, same file size,
+                # same mtime, but the deployed source has changed.
+                original_stat = source.stat()
+                source.write_text('WIDE_LAYOUT_REVISION = "2027-01-02.5"\n', encoding="utf-8")
+                os.utime(source, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
+                current = _load_current_development_module(name)
+                self.assertEqual(current.WIDE_LAYOUT_REVISION, "2027-01-02.5")
+                current.test_marker = object()
+                marker = current.test_marker
+                with __import__("unittest.mock", fromlist=["patch"]).patch(
+                    "importlib.reload", side_effect=AssertionError("unchanged source reloaded")
+                ):
+                    self.assertIs(_load_current_development_module(name).test_marker, marker)
+            finally:
+                sys.path.remove(directory)
+                sys.modules.pop(name, None)
+
     def test_free_end_and_unloading_resultant(self):
         from loading_load_resultant import resultant_issues
         from loading_weight_balance import balanced_counts
