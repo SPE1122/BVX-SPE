@@ -38,3 +38,26 @@ class ContactTest(unittest.TestCase):
     def test_full_support_passes(self):
         result=centered_bundle_contact_issues(pd.DataFrame([unit()]),deck(3000.),rect_area)
         self.assertTrue(result.empty)
+
+    def test_all_members_of_affected_bundle_share_common_center(self):
+        row=unit()
+        row["Anzahl_Bauteile"]=3
+        row["Einzellängen_mm"]="1800|3000|1500"
+        row["Einzelbreiten_mm"]="1100|1200|1000"
+        row["Einzelhöhen_mm"]="180|180|180"
+        row["Bauteile_Liste"]="A|B|C"
+        row["Ansicht_Liste"]="P1|P2|P3"
+        row["Höhe_mm"]=540.
+        expanded=expand_bundle_display_rows(pd.DataFrame([row]), center_bottom=True)
+        self.assertEqual(list(expanded.X_mm+expanded.Länge_mm/2),[1500.]*3)
+        self.assertEqual(list(expanded.Y_mm+expanded.Breite_mm/2),[600.]*3)
+        bottom,top,centered=member_contact_faces(row)
+        self.assertTrue(centered)
+        self.assertEqual(top,(600.,2400.,50.,1150.))
+        self.assertEqual(bottom,(750.,2250.,100.,1100.))
+
+    def test_internal_interfaces_can_be_reported(self):
+        row=unit()
+        row["Einzellängen_mm"]="3000|600"
+        warnings=centered_bundle_contact_issues(pd.DataFrame([row]),deck(3000.),rect_area,include_internal=True)
+        self.assertEqual(list(warnings.Typ),["Bundauflage intern"])

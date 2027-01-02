@@ -7290,6 +7290,7 @@ def create_variant_a_loading_plan(
     def _build_units_for_part_block(
         parts_block: pd.DataFrame, unit_start: int, block_name: str,
         trial_bundle_weight: Optional[float] = None,
+        trial_match_dimensions: bool = False,
     ) -> pd.DataFrame:
         units = build_loading_units(
             parts_block,
@@ -7305,7 +7306,8 @@ def create_variant_a_loading_plan(
             same_quality=same_quality,
             same_profile=same_profile,
             label_attr=label_attr,
-            same_attrs=same_attrs,
+            same_attrs=(list(dict.fromkeys(list(same_attrs or []) +
+                        ['Länge_mm', 'Breite_mm'])) if trial_match_dimensions else same_attrs),
         )
         if units is None or units.empty:
             return pd.DataFrame()
@@ -7318,6 +7320,8 @@ def create_variant_a_loading_plan(
         units['Pritschenblock'] = block_name
         units['Logische_Reihenfolge_im_Block'] = list(range(1, len(units) + 1))
         units['Bundbildung'] = 'V21 nach geprüftem Pritschenblock / von oben nach unten'
+        if trial_match_dimensions:
+            units['Bundbildung'] += ' / Massgleiche Bundfläche'
         return units
 
     def _loaded_block_unit_ids(placements: pd.DataFrame) -> List[str]:
@@ -7893,10 +7897,14 @@ def create_variant_a_loading_plan(
                     and sorted(_loaded_block_unit_ids(dynamic)) == expected_ids
                     and _loading_platform_geometry_safe(dynamic, platform_row)
                 )
+                def _bundle_layout_key(rows):
+                    quality = _loading_layout_quality(rows, platform_row)
+                    return (len(compute_loading_warnings(rows, platform_df)),
+                            quality['height_mm'], quality['score'])
+
                 if alternative_safe and (
                     not dynamic_safe
-                    or _loading_layout_quality(alternative, platform_row)['score']
-                    < _loading_layout_quality(dynamic, platform_row)['score'] - 1.
+                    or _bundle_layout_key(alternative) < _bundle_layout_key(dynamic)
                 ):
                     dynamic = alternative
                     dynamic_summary = recompute_summary_from_placements(
@@ -8335,47 +8343,69 @@ def create_variant_a_loading_plan(
         tests_done = 0
         failed_candidates = 0
         best_bundle_limit = float(max_bundle_weight)
+        optimize_bundle_weight = bool(dynamic_length_compare and use_bundles)
         trial_weights = [float(max_bundle_weight)]
-        if (
-            dynamic_length_compare and bool(use_bundles)
-            and float(bundle_order_flex_percent or 0.) > 0.
-        ):
-            # The user-selected weight is a MAXIMUM, not a mandatory
-            # target. Optional Bund-Reihenfolge lockern > 0 also tries
-            # more practical smaller bundle sizes for the same verified
-            # contiguous part block, without ever raising the maximum.
-            trial_weights.extend((
-                round(float(max_bundle_weight)*.8,2),
-                round(float(max_bundle_weight)*.6,2),
-            ))
+        if optimize_bundle_weight:
+            # The maximum is a ceiling. Test smaller contiguous bundles
+            # independently of the optional unloading-order relaxation.
             trial_weights = list(dict.fromkeys(
-                w for w in trial_weights if w > 0.
+                round(float(max_bundle_weight) * factor, 2)
+                for factor in (1., .9, .8, .72, .65, .6, .5)
+                if float(max_bundle_weight) * factor > 0.
             ))
 
         def _test_part_count(n: int) -> bool:
             nonlocal best_n, best_units, best_loaded, best_summary
             nonlocal best_bundle_limit, tests_done, failed_candidates
             part_block = parts_df.iloc[:n].copy().reset_index(drop=True)
-            for trial_weight in trial_weights:
+            best_quality = None
+            seen = set()
+            for trial_weight, match_dimensions in (
+                [(w, False) for w in trial_weights] +
+                ([(w, True) for w in dict.fromkeys(
+                    trial_weights + [round(float(max_bundle_weight)*f,2) for f in (.95,.85)]
+                )] if optimize_bundle_weight else [])
+            ):
                 block_units = _build_units_for_part_block(
-                    part_block, unit_start, platform_label, trial_weight
+                    part_block, unit_start, platform_label, trial_weight,
+                    trial_match_dimensions=match_dimensions,
                 )
                 if block_units.empty:
                     failed_candidates += 1
                     continue
+                # Equal partitions have identical geometry and ranks.
+                signature = tuple(block_units['Bauteile_Liste'].astype(str))
+                if signature in seen:
+                    continue
+                seen.add(signature)
                 tests_done += 1
                 ok, loaded, summary = _pack_block_units_on_platform(
                     block_units, platform_row
                 )
-                if ok:
+                if not ok:
+                    failed_candidates += 1
+                    continue
+                if optimize_bundle_weight:
+                    quality = _loading_layout_quality(loaded, platform_row)
+                    warnings = compute_loading_warnings(
+                        loaded, pd.DataFrame([platform_row])
+                    )
+                    # Never trade away a warning-free plan for a lower
+                    # tower. Prefer the lowest complete checked load.
+                    key = (len(warnings), quality['height_mm'],
+                           quality['score'], len(block_units))
+                else:
+                    key = (0,)
+                if best_quality is None or key < best_quality:
+                    best_quality = key
                     best_n = n
                     best_units = block_units
                     best_loaded = loaded
                     best_summary = summary
                     best_bundle_limit = trial_weight
-                    return True
-                failed_candidates += 1
-            return False
+                if not optimize_bundle_weight:
+                    break
+            return best_quality is not None
 
         # Das Gewicht liefert unabhängig von der Geometrie eine harte Obergrenze.
         weight_limit_n = max_n
@@ -8550,7 +8580,20 @@ def create_variant_a_loading_plan(
             if attempt is None:
                 continue
             attempts.append(attempt)
-            if best_try is None or attempt['score'] > best_try['score']:
+            if dynamic_length_compare and use_bundles:
+                def _dynamic_trip_key(result):
+                    real = result['loaded_try']
+                    real = real[real['Typ'].apply(_is_real_load_type_value)]
+                    warnings = compute_loading_warnings(
+                        result['loaded_try'], result['trip_platforms']
+                    )
+                    return (-int(result['parts_loaded_count']),
+                            len(result['trip_platforms']), len(warnings),
+                            float((real['Z_mm'] + real['Höhe_mm']).max()),
+                            -float(result['score']))
+                if best_try is None or _dynamic_trip_key(attempt) < _dynamic_trip_key(best_try):
+                    best_try = attempt
+            elif best_try is None or attempt['score'] > best_try['score']:
                 best_try = attempt
 
         if bool(prefer_stable_option) and last_option_name and attempts:
@@ -9104,13 +9147,16 @@ def create_loading_excel(
             weight_each = safe_number(brow.get('Gewicht_kg'), 0.0) / count if count else safe_number(brow.get('Gewicht_kg'), 0.0)
             internal_spacer = safe_number(brow.get('Einlage_allgemein_mm'), 0.0)
             rows_out: List[List[Any]] = []
-            bottom_rect, _, centered_bottom = member_contact_faces(brow)
+            _, _, centered_bottom = member_contact_faces(brow)
+            members = (expand_bundle_display_rows(pd.DataFrame([brow]), center_bottom=True)
+                       if centered_bottom else pd.DataFrame())
             for idx in range(count):
                 remark = _format_label_value(brow.get('Bund_Attribute', ''))
-                if centered_bottom and idx == count - 1:
-                    dx = bottom_rect[0] - safe_number(brow.get('X_mm'))
-                    dy = bottom_rect[2] - safe_number(brow.get('Y_mm'))
-                    remark = ' / '.join(filter(None, [remark, f'UNTEN MITTIG · Versatz X {dx:g} / Y {dy:g} mm']))
+                if centered_bottom and len(members) == count:
+                    member = members.iloc[count - 1 - idx]
+                    dx = safe_number(member.get('X_mm')) - safe_number(brow.get('X_mm'))
+                    dy = safe_number(member.get('Y_mm')) - safe_number(brow.get('Y_mm'))
+                    remark = ' / '.join(filter(None, [remark, f'BUND MITTIG · Versatz X {dx:g} / Y {dy:g} mm']))
                 rows_out.append([
                     bund_id,
                     labels[idx] if idx < len(labels) else '',
@@ -15767,8 +15813,9 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
                 'Ein Wert über 0 % prüft zusätzlich eine bewährte Bundfenster-'
                 'Verladung und übernimmt sie nur, wenn alle Bunde, Auflagen '
                 'und die Entnahmereihenfolge gültig bleiben. '
-                'Optional werden bei Bedarf auch kleinere Bunde '
-                'unter dem eingestellten maximalen Bundgewicht geprüft.'
+                'Unabhängig von der Prozentzahl werden kleinere und massgleiche '
+                'Bunde unter dem maximalen Bundgewicht verglichen. '
+                'Bei gleicher Teilezahl werden möglichst flache Pläne ohne Warnungen bevorzugt.'
             )
         bundle_order_flex_percent = st.number_input(
             'Bund-Reihenfolge lockern %',
@@ -17427,7 +17474,7 @@ def render_loading_module(uploaded_file, transport_excel_file=None, logo_file=No
                     'X positiv nach vorne. Hinten liegt Überhang bei X<0; '
                     'vorne bei X über der Pritschenlänge. '
                     'Bunde werden mit ihren einzeln beschrifteten Elementen dargestellt. '
-                    'Ein kürzeres oder schmaleres unterstes Element wird im Bund mittig angeordnet. '
+                    'Bei kürzerem oder schmalerem unterstem Element wird der gesamte Bund in X und Y mittig gebildet. '
                     'Mit der Maus drehen/zoomen; beim Überfahren erscheinen '
                     'Bauteilnummer, Bundnummer und Masse. In der Legende können '
                     'ganze Bunde ein- und ausgeblendet werden.'
