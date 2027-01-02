@@ -228,7 +228,9 @@ def try_balanced_wide_pairs(rows, deck, *, make_state, can_place, commit,
     """
     real = _real(rows).copy()
     rank = "Logische_Reihenfolge_im_Block"
-    if len(real) < 4 or rank not in real or not real.Typ.eq("Bauteil").all():
+    has_bundles = real.Typ.eq("Bund").any()
+    if (len(real) < (2 if has_bundles else 4) or rank not in real
+            or not real.Typ.isin({"Bauteil", "Bund"}).all()):
         return rows
     ranks = pd.to_numeric(real[rank], errors="coerce")
     if ranks.isna().any() or ranks.duplicated().any() or real.Einheit_ID.duplicated().any():
@@ -256,7 +258,19 @@ def try_balanced_wide_pairs(rows, deck, *, make_state, can_place, commit,
     if mass <= 0:
         return rows
     gap = max(0., state["gap_length"])
-    spacer = state["general_spacer_height"]
+    general = state["general_spacer_height"]
+    bundle_spacer = state["layer_spacer_height"]
+    def layer_gap(lower, upper):
+        return 0. if lower is None else (
+            bundle_spacer if lower.Typ == "Bund" or upper.Typ == "Bund" else general)
+    def stack_height(stack):
+        return sum(float(u.Höhe_mm)+layer_gap(stack[i-1] if i else None,u)
+                   for i,u in enumerate(stack))
+    from pdf_bundle_display import member_contact_faces
+    def direct_contact(bottom, surface):
+        return (max(0., min(bottom[1],surface[1])-max(bottom[0],surface[0]))
+                * max(0., min(bottom[3],surface[3])-max(bottom[2],surface[2]))
+                / max(1., (bottom[1]-bottom[0])*(bottom[3]-bottom[2])))
     ratio = max(.65, state["min_support_width_ratio"])
     # Both stack footprints have a common centre; the heavier stack may be
     # towards the front, where the permitted overhang is shorter.
@@ -272,8 +286,7 @@ def try_balanced_wide_pairs(rows, deck, *, make_state, can_place, commit,
             mf = mass-mr
             cx = (mr*lr/2 + mf*(lr+gap+lf/2))/mass
             start = round(max(0., min(usable-span, back+length/2-cx)), 1)
-            height = base + max(sum(float(u.Höhe_mm) for u in stack)
-                                + spacer*(len(stack)-1) for stack in (rear, front))
+            height = base + max(stack_height(stack) for stack in (rear, front))
             delta = abs(start+cx-back-length/2)
             if height > original["height"]-50 or delta > max(original["x"]+1., length*.02):
                 continue
@@ -284,20 +297,23 @@ def try_balanced_wide_pairs(rows, deck, *, make_state, can_place, commit,
         geometry = {}
         valid = True
         for stack, center in ((rear, start+lr/2), (front, start+lr+gap+lf/2)):
-            z, lower = base, None
+            z, lower, lower_face = base, None, (back,end,0.,width)
             for u in stack:
                 l, w, h, m = (float(u[k]) for k in ("Länge_mm", "Breite_mm", "Höhe_mm", "Gewicht_kg"))
                 x, y = round(center-l/2, 1), round((width-w)/2, 1)
                 # Independently require substantial direct bearing, even when
                 # generated timbers or a lower user minimum would be allowed.
-                bearing = (min(x+l,end)-max(x,back))/l if lower is None else (
-                    max(0., min(l,lower[0]))*max(0., min(w,lower[1]))/(l*w))
+                local = u.to_dict()
+                local.update(X_mm=x,Y_mm=y,Z_mm=z,Drehung=0)
+                bottom, top, _ = member_contact_faces(local)
+                bearing = direct_contact(bottom,lower_face)
                 if bearing + 1e-6 < ratio:
                     valid = False
                     break
+                z += layer_gap(lower,u)
                 geometry[str(u.Einheit_ID)] = (x,y,z,l,w,h,m)
-                z += h+spacer
-                lower = l,w
+                z += h
+                lower, lower_face = u, top
             if not valid:
                 break
         if not valid:
