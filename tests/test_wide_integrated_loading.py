@@ -105,6 +105,53 @@ class WideIntegratedRegression(unittest.TestCase):
         self.assertTrue(app.compute_loading_warnings(placed,used).empty)
 
 
+    def test_no_split_equal_payload_with_overhang_screen(self):
+        from loading_load_resultant import resultant_issues
+        parts, options, platforms, standards = frames()
+        placed, summary, used, logs, units = app.create_variant_a_loading_plan(
+            parts, options, platforms, standards, allow_beside=True, allow_stack=True,
+            allow_rotation=False, use_bundles=False, same_height=True,
+            same_attrs=["Höhe_mm"], max_bundle_weight=2500., fuhre_split_attr="Aus",
+            min_support_width_ratio=.35, prefer_stable_option=True,
+            prefer_length_before_stack=True, wide_integrated_compare=True,
+            flexible_width_compare=False, enable_area_search=False)
+        self.assertEqual(len(used), 2)
+        real = placed.loc[placed.Typ.eq("Bauteil")]
+        self.assertEqual(len(real), 59)
+        self.assertEqual(real.Einheit_ID.nunique(), 59)
+        self.assertEqual(real.sort_values("Einheit_ID").Bauteile.tolist(),
+                         parts.Bauteilnummer.tolist())
+        weights = real.groupby("Pritsche").Gewicht_kg.sum()
+        self.assertLess(weights.max()-weights.min(), 500.)
+        self.assertLessEqual((real.Z_mm+real.Höhe_mm).max(), 2200.)
+        self.assertTrue(app.compute_loading_warnings(placed, used).empty)
+        self.assertTrue(app.find_geometry_conflicts(placed, used).empty)
+        self.assertTrue(app._pinned_manual_support_chain_issues(placed, used).empty)
+        for _, deck in used.iterrows():
+            self.assertFalse(resultant_issues(real.loc[real.Pritsche.eq(deck.Pritsche)], deck))
+
+    def test_free_end_and_unloading_resultant(self):
+        from loading_load_resultant import resultant_issues
+        from loading_weight_balance import balanced_counts
+        def row(uid, x, z, l, mass, rank):
+            return {"Einheit_ID": uid, "Typ": "Bauteil", "X_mm": x, "Y_mm": 0.,
+                    "Z_mm": z, "Länge_mm": l, "Breite_mm": 100., "Höhe_mm": 10.,
+                    "Gewicht_kg": mass, "Logische_Reihenfolge_im_Block": rank}
+        deck = {"Kantholz_erste_Lage_mm": 0., "Überhang_hinten_mm": 0.,
+                "Länge_mm": 200., "Breite_mm": 100.}
+        lower = row("lower", 40., 0., 60., 100., 4)
+        carrier = row("carrier", 0., 10., 100., 10., 3)
+        left = row("left", 0., 20., 50., 20., 2)
+        right = row("right", 80., 20., 20., 20., 1)
+        self.assertFalse(resultant_issues([lower, carrier, left, right], deck, unloading=False))
+        issue = resultant_issues([lower, carrier, left, right], deck)
+        self.assertEqual(issue[0][:2], ("carrier", 1))
+        outboard = row("outboard", 0., 20., 30., 10., 2)
+        self.assertEqual(resultant_issues([lower, carrier, outboard, right], deck)[0][1],
+                         "freier Überhang")
+        self.assertEqual(balanced_counts([1.]*10, [6., 6.], [6,4])[0], (5,5))
+        self.assertEqual(balanced_counts([1.]*10, [10., 10.], [5,5]), [])
+
     def test_multiple_released_vehicles_do_not_force_third_deck(self):
         parts, options, platforms, standards = frames(all_options=True)
         placed, summary, used, logs, units = app.create_variant_a_loading_plan(
