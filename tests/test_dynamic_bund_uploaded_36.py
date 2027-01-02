@@ -42,8 +42,13 @@ def exact_diagnostic_frames():
     return parts,options,platforms,defaults
 
 
-def plan(max_bundle_weight,flex_percent):
+def plan(max_bundle_weight,flex_percent,density=500.):
     parts,options,platforms,standards=exact_diagnostic_frames()
+    if density != 500.:
+        parts["Gewicht_kg"] = (pd.to_numeric(parts["Gewicht_kg"])*density/500.).round(2)
+        if "Holzdichte" in parts:
+            parts["Holzdichte"]=density
+        standards["Holzdichte"]=density
     return app.create_variant_a_loading_plan(
         parts,options,platforms,standards,
         allow_beside=True,allow_stack=True,allow_rotation=False,
@@ -71,6 +76,23 @@ class BundDiagnosticsRegression(unittest.TestCase):
 
     def test_2500kg_bund_weight_is_not_reason_to_leave_12_parts_out(self):
         self._check_case(2500.)
+
+    def test_450kg_density_no_towers_even_at_zero_percent(self):
+        for flex in (0., 5.):
+            with self.subTest(flex=flex):
+                rows, summary, decks, trips, units = plan(2500., flex, 450.)
+                real=rows[rows["Typ"].isin(["Bund","Bauteil"])]
+                self.assertEqual(len(decks),1)
+                self.assertEqual(len(trips),1)
+                self.assertEqual(int(real["Anzahl_Bauteile"].sum()),36)
+                self.assertLessEqual(float((real["Z_mm"]+real["Höhe_mm"]).max()),1920.1)
+                self.assertTrue(app.find_geometry_conflicts(rows,decks).empty)
+                self.assertTrue(app._pinned_manual_support_chain_issues(rows,decks).empty)
+                self.assertTrue(app._pinned_manual_physical_conflicts(rows).empty)
+                self.assertTrue(app.compute_loading_warnings(rows,decks).empty)
+                self.assertTrue((units["Gewicht_kg"] <= 2500.01).all())
+                ordered=[v for x in units["Bauteile_Liste"] for v in x.split("|")]
+                self.assertEqual(ordered,exact_diagnostic_frames()[0]["Bauteilnummer"].astype(str).tolist())
 
     def _check_case(self,max_weight):
         base,summary,decks,logs,units=plan(max_weight,0.)
