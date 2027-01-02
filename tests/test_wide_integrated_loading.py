@@ -124,11 +124,48 @@ class WideIntegratedRegression(unittest.TestCase):
         weights = real.groupby("Pritsche").Gewicht_kg.sum()
         self.assertLess(weights.max()-weights.min(), 500.)
         self.assertLessEqual((real.Z_mm+real.Höhe_mm).max(), 2200.)
+        for _, deck in used.iterrows():
+            floor = real.loc[real.Pritsche.eq(deck.Pritsche) &
+                             (real.Z_mm <= 80.1) &
+                             (real.Länge_mm >= .35 * float(deck.Länge_mm))]
+            self.assertGreaterEqual(len(floor), 2, f"{deck.Pritsche}: zwei lange Grundstapel")
         self.assertTrue(app.compute_loading_warnings(placed, used).empty)
         self.assertTrue(app.find_geometry_conflicts(placed, used).empty)
         self.assertTrue(app._pinned_manual_support_chain_issues(placed, used).empty)
         for _, deck in used.iterrows():
             self.assertFalse(resultant_issues(real.loc[real.Pritsche.eq(deck.Pritsche)], deck))
+
+    def test_no_split_wide_standard_path_also_uses_two_long_foundations(self):
+        parts, options, platforms, standards = frames()
+        # Match the importer's rounded m² -> m³ -> kg calculation (instead
+        # of the raw dimensional volume above) and its repeated montage rank.
+        # Tiny mass differences can otherwise mask centre/resultant boundary
+        # cases in the diagnosed input, especially under pandas 3.
+        parts["Volumen_m3"] = (parts["Fläche_m2"] * parts["Höhe_mm"] / 1000).round(5)
+        parts["Gewicht_kg"] = (parts["Volumen_m3"] * 450).round(3)
+        parts.loc[:16, "Nr.PL"] += 1
+        placed, summary, used, logs, units = app.create_variant_a_loading_plan(
+            parts, options, platforms, standards, allow_beside=True, allow_stack=True,
+            allow_rotation=False, use_bundles=False, same_height=True,
+            same_attrs=["Höhe_mm"], max_bundle_weight=2500., fuhre_split_attr="Aus",
+            min_support_width_ratio=.35, prefer_stable_option=True,
+            prefer_length_before_stack=False, wide_integrated_compare=True,
+            flexible_width_compare=True, enable_area_search=True,
+            prefer_support_quality=True)
+        self.assertEqual(len(used), 2)
+        real = placed.loc[placed.Typ.eq("Bauteil")]
+        self.assertEqual(len(real), 59)
+        self.assertEqual(real.Einheit_ID.nunique(), 59)
+        self.assertLessEqual((real.Z_mm+real.Höhe_mm).max(), 2200.)
+        weights = real.groupby("Pritsche").Gewicht_kg.sum()
+        self.assertLess(weights.max()-weights.min(), 500.)
+        for _, deck in used.iterrows():
+            floor = real.loc[real.Pritsche.eq(deck.Pritsche) &
+                             (real.Z_mm <= 80.1) &
+                             (real.Länge_mm >= .35 * float(deck.Länge_mm))]
+            self.assertGreaterEqual(len(floor), 2)
+        self.assertTrue(app.compute_loading_warnings(placed, used).empty)
+        self.assertTrue(app._pinned_manual_support_chain_issues(placed, used).empty)
 
     def test_running_streamlit_loads_changed_development_source(self):
         import importlib
