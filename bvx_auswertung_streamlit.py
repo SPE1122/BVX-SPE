@@ -17351,6 +17351,7 @@ def main():
     else:
         # Eigene, geklonte Moduldatei. Die bisherige Original-Verladelogik
         # bleibt erhalten und wird hier nicht aufgerufen.
+        _load_current_development_module("loading_area_search")
         development = _load_current_development_module()
         st.info('ENTWICKLUNGSVERSION · Die Original-Verladeplanung bleibt unverändert. '
                 f'· Geladene Längsverladung: {development.WIDE_LAYOUT_REVISION}')
