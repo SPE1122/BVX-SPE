@@ -3,14 +3,14 @@ import unittest
 import pandas as pd
 
 import verladeplanung_entwicklung as app
-from loading_area_search import _metrics, try_balanced_wide_pairs
+from loading_area_search import _metrics, _matches_placement_weights, try_balanced_wide_pairs
 from loading_shelf_search import _respects_order
 
 SIZES_1 = [(4560, 1733, 120), (4560, 1733, 120), (4560, 2269, 120), (4560, 2269, 120), (4560, 2228, 120), (4560, 1774, 120), (4560, 1774, 120), (4560, 1774, 120), (4560, 1774, 120), (4540, 1774, 120), (4540, 1691, 120), (4560, 1939, 120), (4560, 1939, 120), (4560, 2269, 120), (4560, 2228, 120), (4560, 2269, 120), (4583, 1898, 120), (4560, 1856, 120), (4560, 1774, 120), (4560, 1774, 120)]
 SIZES_2 = [(1360, 1196, 120), (1360, 1073, 120), (1600, 1238, 120), (4020, 1691, 120), (4560, 1815, 120), (4020, 1444, 120), (4560, 1444, 120), (4020, 1568, 120), (4560, 1691, 120), (4560, 1568, 120), (4020, 1568, 120), (4020, 1650, 120), (4560, 1733, 120), (4020, 1485, 120), (4560, 1485, 120), (4020, 1980, 120), (4560, 1485, 120), (4560, 1526, 120), (2960, 990, 120), (4020, 1774, 120), (4560, 1526, 120), (4560, 1485, 120), (4020, 1650, 120), (2125, 1196, 120), (1360, 1238, 120), (1360, 1361, 120), (4560, 1733, 120), (4560, 1485, 120), (4020, 1485, 120), (4020, 1526, 120), (4560, 1650, 120), (4560, 1609, 120), (4020, 1609, 120), (4020, 2021, 120), (4020, 1238, 120), (4020, 2021, 120), (4560, 2021, 120), (4560, 1238, 120), (4560, 2021, 120)]
 
 
-def frames():
+def frames(all_options=False):
     parts = []
     for pb, sizes in enumerate((SIZES_1, SIZES_2), 1):
         for l, w, h in sizes:
@@ -43,10 +43,36 @@ def frames():
                  "Standard_Kantholz_erste_Lage": 80., "Standard_Einlage_zwischen_Lagen": 40.,
                  "Standard_Einlage_allgemein": 0., "Längenversatz_je_Lage": 100.,
                  "Abstand_zwischen_Einheiten": 0.}
+    if all_options:
+        option_row = options.iloc[0].to_dict()
+        options = pd.DataFrame([
+            dict(option_row, Fuhrenoption="Anhängerzug", Priorität=1),
+            dict(option_row, Fuhrenoption="LKW solo", Priorität=2),
+            option_row])
+        deck = platforms.iloc[0].to_dict()
+        def vehicle(option, name, order, weight, rear):
+            return dict(deck, Fuhrenoption=option, Pritschen_Reihenfolge=order,
+                        Pritschenname=name, Pritsche=name, Max_Gewicht_kg=weight,
+                        Überhang_vorne_mm=0., Überhang_hinten_mm=rear)
+        platforms = pd.DataFrame([
+            vehicle("LKW solo","LKW",2,15000.,1500.),
+            vehicle("Anhängerzug","LKW",2,12000.,0.),
+            vehicle("Anhängerzug","Anhänger",1,12000.,2000.),
+            deck])
     return pd.DataFrame(parts), options, platforms, standards
 
 
 class WideIntegratedRegression(unittest.TestCase):
+    def test_per_unit_rounding_does_not_reject_complete_load(self):
+        source = pd.DataFrame({"Einheit_ID": ["E1","E2","E3","E4"],
+                               "Gewicht_kg": [100.004]*4})
+        committed = source.copy()
+        committed["Gewicht_kg"] = [100.0]*4
+        self.assertFalse(_matches_placement_weights(committed, source))
+        self.assertTrue(_matches_placement_weights(committed, source, rounded=True))
+        committed.loc[0,"Gewicht_kg"] = 99.99
+        self.assertFalse(_matches_placement_weights(committed, source, rounded=True))
+
     def test_only_wide_mode_activates_area_and_flexible_compare(self):
         # Deliberately leave both additional settings off, as in the new UI.
         parts, options, platforms, standards = frames()
@@ -73,6 +99,52 @@ class WideIntegratedRegression(unittest.TestCase):
                 self.assertLessEqual(m["y"], 1.)
                 ids = r.sort_values("Logische_Reihenfolge_im_Block",ascending=False).Einheit_ID
                 self.assertTrue(_respects_order(r,{str(v):j for j,v in enumerate(ids)}))
+        self.assertTrue(app.find_geometry_conflicts(placed,used).empty)
+        self.assertTrue(app._pinned_manual_support_chain_issues(placed,used).empty)
+        self.assertTrue(app._pinned_manual_physical_conflicts(placed).empty)
+        self.assertTrue(app.compute_loading_warnings(placed,used).empty)
+
+
+    def test_multiple_released_vehicles_do_not_force_third_deck(self):
+        parts, options, platforms, standards = frames(all_options=True)
+        placed, summary, used, logs, units = app.create_variant_a_loading_plan(
+            parts, options, platforms, standards, allow_beside=True, allow_stack=True,
+            allow_rotation=False, use_bundles=False, same_height=True,
+            same_attrs=["Höhe_mm"], max_bundle_weight=2500., fuhre_split_attr="PB",
+            min_support_width_ratio=.35, prefer_stable_option=True,
+            wide_integrated_compare=True, flexible_width_compare=False, enable_area_search=False)
+        self.assertEqual(len(used), 2)
+        self.assertEqual(logs.Fuhrenoption.tolist(), ["Auflieger", "Auflieger"])
+        self.assertEqual(logs.Bauteile.tolist(), [20,39])
+        self.assertLessEqual(summary.iloc[0]["Höhe genutzt_mm"], 1400.)
+        self.assertLessEqual(summary.iloc[1]["Höhe genutzt_mm"], 2240.)
+        self.assertTrue(app.compute_loading_warnings(placed,used).empty)
+        self.assertTrue(app._pinned_manual_support_chain_issues(placed,used).empty)
+        self.assertTrue(app._pinned_manual_physical_conflicts(placed).empty)
+
+    def test_wide_mode_preserves_real_bundles_even_at_ten_percent(self):
+        parts, options, platforms, standards = frames(all_options=True)
+        placed, summary, used, logs, units = app.create_variant_a_loading_plan(
+            parts, options, platforms, standards, allow_beside=True, allow_stack=True,
+            allow_rotation=False, use_bundles=True, same_height=True,
+            same_attrs=["Höhe_mm"], max_bundle_weight=2500., fuhre_split_attr="PB",
+            min_support_width_ratio=.35, prefer_stable_option=True,
+            wide_integrated_compare=True, prefer_length_before_stack=True,
+            flexible_width_compare=False, enable_area_search=False,
+            bundle_order_flex_percent=10.)
+        self.assertEqual(len(used), 2)
+        self.assertEqual(logs.Bauteile.tolist(), [20,39])
+        real = placed.loc[placed.Typ.isin(["Bauteil","Bund"])]
+        self.assertEqual(real.Anzahl_Bauteile.sum(), 59)
+        self.assertEqual(real.loc[real.Typ.eq("Bund"),"Anzahl_Bauteile"].sum(), 59)
+        self.assertTrue(real.Gewicht_kg.le(2500.01).all())
+        self.assertNotIn("NICHT VERLADEN", real.Pritsche.tolist())
+        for i, (_, deck) in enumerate(used.iterrows()):
+            r = real.loc[real.Pritsche.eq(deck.Pritsche)]
+            self.assertGreaterEqual((r.Z_mm<=80.1).sum(), 2)
+            self.assertLessEqual(_metrics(r,deck)["height"], (1800.,2800.)[i])
+            ids = r.sort_values("Logische_Reihenfolge_im_Block",ascending=False).Einheit_ID
+            self.assertTrue(_respects_order(r,{str(v):j for j,v in enumerate(ids)}))
         self.assertTrue(app.find_geometry_conflicts(placed,used).empty)
         self.assertTrue(app._pinned_manual_support_chain_issues(placed,used).empty)
         self.assertTrue(app._pinned_manual_physical_conflicts(placed).empty)
