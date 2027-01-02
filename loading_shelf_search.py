@@ -1,6 +1,8 @@
 """Additional within-stack shelf packing; never replaces a valid plan on failure."""
 from __future__ import annotations
 
+import math
+
 import pandas as pd
 
 from loading_diagnostics import trace_event
@@ -9,19 +11,32 @@ HELPERS = {"Unterbau", "Kantholz", "Bundeinlage", "Einlage", "Lagenholz"}
 
 
 def _respects_order(rows, ranks):
-    """No new bearing/vertical obstruction may reverse the input unit order."""
-    records = rows.to_dict("records")
-    for lower in records:
-        for upper in records:
-            if lower["Z_mm"] + lower["Höhe_mm"] > upper["Z_mm"] + .1:
+    """Reject incomplete placements; never reverse the physical unit order."""
+    records = []
+    fields = ("X_mm", "Y_mm", "Z_mm", "Länge_mm", "Breite_mm", "Höhe_mm")
+    for row in rows.to_dict("records"):
+        # A failed packing attempt retains the same unit IDs but includes
+        # unplaced entries with no coordinates. These are not a valid plan.
+        if str(row.get("Pritsche", "")).strip() == "NICHT VERLADEN":
+            return False
+        try:
+            values = tuple(float(row[key]) for key in fields)
+            rank = ranks[str(row["Einheit_ID"])]
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return False
+        if not all(math.isfinite(v) for v in values) or min(values[3:]) <= 0.:
+            return False
+        x, y, z, length, width, height = values
+        records.append((x, y, z, x + length, y + width, z + height, rank))
+    for lx, ly, _lz, lx1, ly1, lz1, lower_rank in records:
+        for ux, uy, uz, ux1, uy1, _uz1, upper_rank in records:
+            if lz1 > uz + .1:
                 continue
-            if (min(lower["X_mm"] + lower["Länge_mm"], upper["X_mm"] + upper["Länge_mm"])
-                    - max(lower["X_mm"], upper["X_mm"]) <= 1):
+            if min(lx1, ux1) - max(lx, ux) <= 1:
                 continue
-            if (min(lower["Y_mm"] + lower["Breite_mm"], upper["Y_mm"] + upper["Breite_mm"])
-                    - max(lower["Y_mm"], upper["Y_mm"]) <= 1):
+            if min(ly1, uy1) - max(ly, uy) <= 1:
                 continue
-            if ranks[str(lower["Einheit_ID"])] > ranks[str(upper["Einheit_ID"])]:
+            if lower_rank > upper_rank:
                 return False
     return True
 
